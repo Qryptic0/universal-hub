@@ -18,7 +18,7 @@ local env = (type(getgenv) == "function" and getgenv()) or _G
 local UI = CoolGUI.new({
     title        = "Fish Evolve",
     subtitle     = "Speed, food, combat and evolving",
-    version      = "v1.8",
+    version      = "v1.9",
     glyph        = "F",
     theme        = "obsidian",
     configFolder = "FishEvolve",
@@ -571,7 +571,7 @@ end
 -- A bite lands when your mouth touches somebody, and the server decides the damage. So this only shows who would win, and steers.
 -- The numbers come from the same sum the game uses to predict a bite.
 do
-    local hunting, onlyWins, who, reach = false, true, "Everyone", 150
+    local hunting, onlyWins, who, reach, diving = false, true, "Everyone", 150, true
     local info, escape, escapeAt = true, false, 35
     local hunt = tabCombat:addGroup("Hunt", true)
     local grid = hunt:addStatGrid({
@@ -581,6 +581,7 @@ do
     }, 3)
     hunt:addToggle("Hunt", "Swims mouth first at the best target. Your mouse doesn't steer meanwhile.", false, function(on) hunting = on end)
     hunt:addToggle("Only Fights I Win", "Skips anyone who needs fewer bites than you do.", true, function(on) onlyWins = on end, "huntWins")
+    hunt:addToggle("Dive Strike", "Birds with a dive bonus drop on the target from the air. Other animals hunt as usual.", true, function(on) diving = on end, "diveStrike")
     hunt:addDropdown("Go After", nil, { "Everyone", "Players", "Not players" }, 1, function(v) who = v end, "huntWho")
     hunt:addSlider("Hunt Range", "How far away a target may be.", 40, 400, reach, function(v) reach = v end, { step = 10, suffix = " studs", flag = "huntRange" })
     hunt:addLabel("Boosting stays up to you. With Auto Eat on as well, it eats while there is nobody to hunt. Friends in your group are left alone.")
@@ -596,6 +597,7 @@ do
         local armor = math.min((to.armor or 0) + (inflated and (to.inflateArmor or 0.4) or 0), 0.8)
         return (from.dmg or 0) * (from.biteMul or 1) * (1 - armor * (1 - (from.ap or 0))) / math.max(to.hp or 1, 1)
     end
+    swim.bite = bite
     local function bites(health, each) return each > 0 and math.max(1, math.ceil(health / each - 0.001)) or 99 end
     local group, players -- the game's list of friends in your group, and which animals are players
     local function findGroup()
@@ -614,6 +616,7 @@ do
     end
 
     local me, near, target, hurt = nil, {}, nil, false
+    local strike -- a dive on the target: { id, phase = "climb" / "dive" / "bite", since, fell }
     local left, bestDist, bestAt = {}, nil, 0 -- targets that got away, and until when to leave them alone
     local function look(fish, copy, list, state)
         local mine, out = Shared.Animals[fish.animal], {}
@@ -636,7 +639,8 @@ do
         return out, health
     end
     local function allowed(it, fish)
-        if it.dist > reach or (left[it.id] or 0) > os.clock() or (onlyWins and not it.wins) then return false end
+        local far = strike and strike.id == it.id and strike.phase ~= "bite" and reach + 90 or reach -- climbing for a dive takes it further away
+        if it.dist > far or (left[it.id] or 0) > os.clock() or (onlyWins and not it.wins) then return false end
         if (who == "Players" and not it.player) or (who == "Not players" and it.player) then return false end
         local x, y = it.rec.tx, it.rec.ty
         return (y < 0 or Shared.Animals[fish.animal].fly) and Shared.homeOk(fish.animal, Shared.biomeAt(x, y)) and true or false
@@ -656,8 +660,33 @@ do
         return best
     end
 
+    -- Dive Strike. The game starts a dive by itself when a bird above the water aims steeply down, lets you steer it, and makes
+    -- the first bite count for more the faster you fall. After that hit, plain biting does more than climbing up again would.
+    local HEIGHT = 50
+    local function diveStep(fish, it, clock)
+        local animal = Shared.Animals[fish.animal]
+        local dive = animal.picado
+        if not (diving and animal.fly and type(dive) == "table" and ((dive.bite or 0) > 0 or (dive.dmg or 0) > 0)) then strike = nil; return end
+        local function go(phase) strike = { id = it.id, phase = phase, since = clock }; bestAt = clock end
+        local x, y = it.rec.tx, it.rec.ty
+        local function canDive()
+            return y > -60 and y < 10 and swim.clearPath(fish, x, HEIGHT) and swim.clearPath({ animal = fish.animal, x = x, y = HEIGHT }, x, y)
+        end
+        if not strike or strike.id ~= it.id then go(it.dist > 25 and canDive() and "climb" or "bite") end
+        if strike.phase == "climb" then
+            local drop = fish.y - y
+            if fish.y >= HEIGHT * 0.8 and math.abs(x - fish.x) < drop * 0.8 then go("dive")
+            elseif clock - strike.since > 7 or y <= -60 then go("bite") end
+        elseif strike.phase == "dive" then
+            if fish.dive then strike.fell = true end
+            if (strike.fell and not fish.dive) or (not strike.fell and clock - strike.since > 1.5) or clock - strike.since > 6 then go("bite") end
+        elseif it.dist > 40 and clock - strike.since > 1.5 and canDive() then
+            go("climb")
+        end
+    end
+
     local goal
-    local function reset() me, near, target, goal, hurt = nil, {}, nil, nil, false end
+    local function reset() me, near, target, goal, hurt, strike = nil, {}, nil, nil, false, nil end
     local function plan()
         local fish, copy, list, state = readFish()
         if not (fish and copy and Shared.Animals[fish.animal]) or (state and state.ghost) then
@@ -678,6 +707,7 @@ do
                 left[target.id], target = clock + 10, nil
             end
         end
+        if target then diveStep(fish, target, clock) else strike = nil end
         for id, untilT in pairs(left) do if untilT < clock then left[id] = nil end end
 
         goal = nil
@@ -688,7 +718,7 @@ do
                 for _, it in ipairs(near) do if it.dist < 110 then table.insert(dangers, { x = it.rec.tx, y = it.rec.ty, reach = 110 }) end end
                 away = swim.awayFrom(fish, dangers)
             end
-            if away or target then goal = swim.forAir(fish, state) or away or { target = target } end
+            if away or target then goal = not (strike and strike.phase == "dive") and swim.forAir(fish, state) or away or { target = target } end
         end
         local first = target or near[1]
         grid.setMany({
@@ -702,7 +732,9 @@ do
         if not goal.target then return goal.x, goal.y, me end
         local rec = goal.target.rec
         local x, y = rec.x or rec.tx, rec.y or rec.ty
-        local time = math.min(math.sqrt((x - me.x) ^ 2 + (y - me.y) ^ 2) / 40, 0.8) -- aim where it is going to be
+        local phase = strike and strike.phase
+        if phase == "climb" then return x + (tonumber(rec.vX) or 0), HEIGHT + 5, me end
+        local time = math.min(math.sqrt((x - me.x) ^ 2 + (y - me.y) ^ 2) / (phase == "dive" and 75 or 40), phase == "dive" and 1.5 or 0.8) -- aim where it is going to be
         x, y = x + (tonumber(rec.vX) or 0) * time, y + (tonumber(rec.vY) or 0) * time
         return x, Shared.Animals[me.animal].fly and y or math.min(y, -1), me
     end
@@ -771,7 +803,7 @@ end
 -- state.evolve is the list on the game's own evolution menu, state.locked what you haven't discovered yet, and
 -- state.evolveOk[id] is false for what can't live where you are now
 do
-    local tellMe, autoEvolve = true, false
+    local tellMe, autoEvolve, byDamage = true, false, false
     local group = tabEvolve:addGroup("Evolve Helper", true)
     local grid = group:addStatGrid({
         { id = "now", label = "Now", value = "-" },
@@ -783,11 +815,20 @@ do
     local settings = tabEvolve:addGroup("Options", true)
     settings:addToggle("Tell Me", "A message when you can evolve, with the best choice.", true, function(on) tellMe = on end, "evolveTell")
     settings:addToggle("Evolve For Me", "Takes the best choice after 2 seconds.", false, function(on) autoEvolve = on end, "evolveAuto")
-    settings:addLabel("Best means the most XP from the food around you right now, counting each animal's bonuses. It doesn't know how well an animal fights.")
+    settings:addDropdown("Best Means", nil, { "Most XP", "Most damage" }, 1, function(v) byDamage = v == "Most damage" end, "evolveBy")
+    settings:addLabel("XP: from the food around you right now, counting each animal's bonuses. Damage: one bite on animals of the next tier, counting their armor, without special abilities.")
 
     local ranked, since, lastTry, tries, triedTier, toldFor = {}, nil, 0, 0, nil, nil
     local function special(id) -- these open a menu of their own
         return (Shared.isT11B and Shared.isT11B(id)) or (Shared.mosaLine and Shared.mosaLine(id)) or false
+    end
+    -- One bite, averaged over everybody of that tier
+    local function damage(id, tier)
+        local sum, n = 0, 0
+        for _, other in pairs(Shared.Animals) do
+            if type(other) == "table" and other.tier == tier and other.hp then sum, n = sum + swim.bite(Shared.Animals[id], other) * other.hp, n + 1 end
+        end
+        return n > 0 and sum / n or Shared.Animals[id].dmg or 0
     end
     local function evolve()
         local pick = ranked[1]
@@ -806,9 +847,14 @@ do
             return grid.setMany({ now = "-", left = "-", best = "-" })
         end
         local xp, need, open = tonumber(state.xp) or 0, tonumber(state.nextXP), {}
+        local tier = tonumber(state.tier) or Shared.Animals[me.animal].tier
+        local function worthOf(id)
+            if byDamage then return damage(id, math.min(tier + 1, 11)) end
+            return foodWorth and foodWorth(me, id) or 0
+        end
         for _, id in ipairs(type(state.evolve) == "table" and state.evolve or {}) do
             if Shared.Animals[id] and not (state.locked and state.locked[id]) then
-                table.insert(open, { id = id, ok = not (state.evolveOk and state.evolveOk[id] == false), worth = foodWorth and foodWorth(me, id) or 0 })
+                table.insert(open, { id = id, ok = not (state.evolveOk and state.evolveOk[id] == false), worth = worthOf(id) })
             end
         end
         table.sort(open, function(a, b)
@@ -817,18 +863,17 @@ do
             return a.id < b.id
         end)
         ranked = open
-        local tier = tonumber(state.tier) or Shared.Animals[me.animal].tier
         local text
         if #open == 0 then
             since = nil
             text = need and "Your choices show up here when you can evolve." or "This is the highest tier for this animal."
         else
-            local base, lines = foodWorth and foodWorth(me, me.animal) or 0, {}
+            local base, lines = worthOf(me.animal), {}
             for i, it in ipairs(open) do
                 local note = not it.ok and "can't live here, swim to another area" or nil
                 if not note then
                     local change = base > 0 and math.floor((it.worth / base - 1) * 100 + 0.5) or nil
-                    note = change and (change == 0 and "the same XP from this food" or ("%+d%% XP from this food"):format(change)) or "no food near to compare"
+                    note = change and (change == 0 and "the same " or ("%+d%% "):format(change)) .. (byDamage and "bite damage" or "XP from this food") or "no food near to compare"
                 end
                 table.insert(lines, ("%d. %s: %s"):format(i, animalName(it.id), note))
             end
