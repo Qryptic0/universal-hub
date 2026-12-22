@@ -93,6 +93,32 @@ local old = env._UniversalHub
 local api = { get = get, running = old and old.running or {} } -- running: hub name -> { hub, src, ui }
 env._UniversalHub = api
 
+-- The key that shows and hides the window: Settings > Toggle UI Key in any hub. One choice for all hubs, kept for next time
+local KEY_FILE = FOLDER .. "/toggle_key.txt"
+local function savedKey() -- true and the key (nil when cleared), or false when you never changed it
+    local ok, text = pcall(function() return env.isfile(KEY_FILE) and env.readfile(KEY_FILE) end)
+    if not ok or type(text) ~= "string" then return false end
+    if text == "none" then return true, nil end
+    local kind, name = text:match("^(%w+)%.(%w+)$")
+    local found, key = pcall(function() return Enum[kind][name] end)
+    if found and key then return true, key end
+    return false
+end
+local function shareKey(hub, ui)
+    if type(ui.setToggleKey) ~= "function" then return end
+    if hub == DEFAULT and api.gameHub() then return end -- next to a game's hub it keeps its own key, or one key would move both windows
+    local set = ui.setToggleKey
+    local have, key = savedKey()
+    if have then pcall(set, ui, key) end
+    function ui:setToggleKey(new)
+        set(ui, new)
+        pcall(function()
+            if not env.isfolder(FOLDER) then env.makefolder(FOLDER) end
+            env.writefile(KEY_FILE, new and tostring(new):gsub("^Enum%.", "") or "none")
+        end)
+    end
+end
+
 -- Runs a hub. If it stops halfway, its window is closed again
 local function run(hub, src)
     local fn, err = loadstring(src, "=" .. hub.name)
@@ -107,7 +133,9 @@ local function run(hub, src)
         end
         return false, "stopped while starting"
     end
-    api.running[hub.name] = { hub = hub, src = src, ui = type(ui) == "table" and ui.isAlive and ui or nil }
+    ui = type(ui) == "table" and ui.isAlive and ui or nil
+    api.running[hub.name] = { hub = hub, src = src, ui = ui }
+    if ui then shareKey(hub, ui) end
     return true
 end
 
