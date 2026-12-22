@@ -137,7 +137,7 @@ UI:track(LocalPlayer.Idled:Connect(function()
     vu:ClickButton2(Vector2.new())
 end))
 tools:addButton("Default Hub", "Opens next to this one: auto-rejoin, server hop, FPS limit, Record Actions and Copy Prompt.", "Open", function()
-    local ok, src = pcall(function() return game:HttpGet(DEFAULT_HUB) end)
+    local ok, src = pcall(function() return game:HttpGet(DEFAULT_HUB, true) end)
     local fn = ok and loadstring(src, "=Universal Hub")
     if not fn then return UI:notify("Could not open", "The default hub did not download. Try again.", "danger") end
     fn()

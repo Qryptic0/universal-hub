@@ -1,7 +1,9 @@
 -- Universal Hub: run this one script everywhere. It loads the right hub for the game you are in,
 -- and the default hub (universal.lua) in every other game.
 --
---   loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/universal-hub/main/hub.lua"))()
+--   loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/universal-hub/main/hub.lua", true))()
+--
+-- The "true" matters: without it Roblox hands out the first copy it downloaded until you close the game, so you miss updates.
 
 -- === YOUR GAMES ===
 -- To add one: join the game, open the default hub > New Hub > "Copy Line for hub.lua", paste it here and fill in the url.
@@ -31,7 +33,7 @@ end
 local function fetch(hub)
     local why
     for try = 1, 3 do
-        local ok, src = pcall(function() return game:HttpGet(hub.url) end)
+        local ok, src = pcall(function() return game:HttpGet(hub.url, true) end)
         if ok and type(src) == "string" and #src > 0 and not src:find("^%d%d%d: ") then
             local fn, err = loadstring(src, "=" .. hub.name)
             if fn then return fn end

@@ -16,7 +16,7 @@ local env = (type(getgenv) == "function" and getgenv()) or _G
 local UI = CoolGUI.new({
     title        = "Universal Hub",
     subtitle     = "Any game",
-    version      = "v1.3",
+    version      = "v1.4",
     glyph        = "U",
     configFolder = "UniversalHub",
     perPlace     = true, -- a speed that is fine in one game can get you kicked in another
@@ -595,7 +595,7 @@ local function connectionLost()
     for try = 1, 10 do
         if not (rejoinOn and UI:isAlive()) then break end
         local queue = env.queue_on_teleport or env.queueonteleport
-        if reload and try == 1 and queue then pcall(queue, ('loadstring(game:HttpGet("%s"))()'):format(HUB_URL)) end
+        if reload and try == 1 and queue then pcall(queue, ('loadstring(game:HttpGet("%s", true))()'):format(HUB_URL)) end
         pcall(function() TeleportService:Teleport(game.PlaceId, LocalPlayer) end)
         task.wait(math.min(15 * try, 120)) -- no internet: the next tries are further apart
     end

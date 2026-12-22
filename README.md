@@ -3,8 +3,10 @@
 One script for every Roblox game. It loads the hub made for the game you are in, and a default hub everywhere else.
 
 ```lua
-loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/universal-hub/main/hub.lua"))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/universal-hub/main/hub.lua", true))()
 ```
+
+Keep the `true`: without it Roblox reuses the copy it downloaded earlier until you close the game, so you would miss updates.
 
 | File | Purpose |
 | --- | --- |
