@@ -4,7 +4,7 @@
 --   loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/universal-hub/main/hub.lua"))()
 
 -- === YOUR GAMES ===
--- To add one: join the game, open the default hub > Server > "Copy line for hub.lua", paste it here and fill in the url.
+-- To add one: join the game, open the default hub > New Hub > "Copy Line for hub.lua", paste it here and fill in the url.
 -- The number is the GameId. It is the same in every place of a game, unlike the PlaceId.
 local GAMES = {
     [767752328] = { name = "SPTS", url = "https://raw.githubusercontent.com/Qryptic0/spts-testing/main/spts_utility.lua" },

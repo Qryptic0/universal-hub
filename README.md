@@ -13,9 +13,10 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/universal-hu
 
 ## Give a game its own hub
 
-1. Join the game. The default hub opens.
-2. Go to **Server > This Game** and press **Copy** next to *Copy Line for hub.lua*.
-3. Paste the line into `GAMES` in `hub.lua` and put the link to your script in `url`:
+1. Join the game and play for a moment. The default hub opens.
+2. Open **New Hub**, type what the hub should do (optional) and press **Copy** next to *Copy Prompt*.
+3. Paste it into your AI. The prompt has the rules for Cool GUI and notes about the game: your stats, tools, the map and its remotes. Other players are left out.
+4. Upload the finished script and add the game to `GAMES` in `hub.lua`. *Copy Line for hub.lua* gives you the line, you fill in `url`:
 
 ```lua
 local GAMES = {
@@ -31,6 +32,7 @@ If a game's hub can't be downloaded or has a typo, the default hub opens and a m
 - **Players:** names, distance and health through walls, go to a player, watch a player
 - **World:** saved places, Ctrl + click to go, full bright, no fog, field of view
 - **Server:** anti-AFK, quiet or random server, rejoin
+- **New Hub:** a ready-made AI prompt for building a hub for the game you are in
 
 Every tool puts things back as they were when you turn it off or close the hub. Settings are saved per game.
 Some games check for speed or flying and can kick or ban you.
