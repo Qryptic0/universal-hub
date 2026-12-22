@@ -11,13 +11,14 @@ local DEFAULT_HUB = "https://raw.githubusercontent.com/Qryptic0/universal-hub/ma
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 local LocalPlayer = Players.LocalPlayer
 local env = (type(getgenv) == "function" and getgenv()) or _G
 
 local UI = CoolGUI.new({
     title        = "Fish Evolve",
-    subtitle     = "Speed",
-    version      = "v1.0",
+    subtitle     = "Speed and view",
+    version      = "v1.1",
     glyph        = "F",
     theme        = "obsidian",
     configFolder = "FishEvolve",
@@ -57,6 +58,35 @@ do
         speedSlider.setEnabled(false)
         UI:notify("Speed doesn't work", "The game has changed, so this hub needs an update.", "danger", 15)
     end
+end
+
+-- === VIEW ===
+-- Every frame the game works out a field of view that fits your animal (step Camera + 1) and then draws the sky with it
+-- (Camera + 3). This goes in between, so the sky and the hiding of far away fish follow along.
+local viewPercent, playing = 100, true
+local view = tabFish:addGroup("View", true)
+view:addSlider("Field of View", "100% is normal. Higher shows more of the sea around you.", 70, 300, viewPercent, function(v) viewPercent = v end, { step = 5, suffix = "%", flag = "fov" })
+do
+    local STEP = "FishEvolveView"
+    local gameFov, myFov -- what the game wanted, and what this made of it
+    RunService:BindToRenderStep(STEP, Enum.RenderPriority.Camera.Value + 2, function()
+        local cam = workspace.CurrentCamera
+        if not cam then return end
+        if cam.FieldOfView ~= myFov then gameFov = cam.FieldOfView end -- else the game skipped a frame: don't widen it twice
+        if viewPercent == 100 or not playing then
+            if myFov and cam.FieldOfView == myFov then cam.FieldOfView = gameFov end
+            myFov = nil
+            return
+        end
+        local wide = math.deg(math.atan(math.tan(math.rad(gameFov / 2)) * viewPercent / 100)) * 2
+        cam.FieldOfView = math.clamp(wide, 1, 120)
+        myFov = cam.FieldOfView
+    end)
+    UI:onUnload(function()
+        pcall(function() RunService:UnbindFromRenderStep(STEP) end)
+        local cam = workspace.CurrentCamera
+        if myFov and cam and cam.FieldOfView == myFov then cam.FieldOfView = gameFov end
+    end)
 end
 
 -- === LIVE ===
@@ -107,6 +137,7 @@ UI:loop(0.5, function(dt)
         if not speedMult then return end
     end
     local ok, me, copy = pcall(readFish)
+    playing = not ok or (me and copy) ~= nil -- in the menu the game tells the server how wide your view is, so leave it alone there
     if not (ok and me and copy) then
         lastX, lastCopy, farFor = nil, nil, 0
         return stats.setMany({ fish = "-", speed = "-", gap = "-" })
