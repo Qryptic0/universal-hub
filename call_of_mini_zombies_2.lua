@@ -35,7 +35,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Call of Mini Zombies 2",
     subtitle     = "Gun mods, aim and zombie ESP",
-    version      = "v1.4",
+    version      = "v1.5",
     glyph        = "Z",
     theme        = "obsidian",
     configFolder = "CallOfMiniZombies2",
@@ -213,7 +213,7 @@ end
 
 -- === AIM ===
 local aimOn, aimWidth, aimRange, headOn, autoOn, autoRange, pressing = false, 12, 200, true, false, 80, nil
-local autoBoss, waitUp = false, true
+local autoBoss, waitUp, headOnly = false, true, false
 local function isUp(zombie) -- it can't be hurt while it climbs out of the ground
     local state = zombie.model:GetAttribute("VisualState")
     return not waitUp or (state ~= "Spawn" and state ~= "Underground")
@@ -253,6 +253,7 @@ local function pick(from, range, ahead, head, bossOnly)
             local part = head and z.model:FindFirstChild("Head") or z.root
             local way = part.Position - from
             local away = way.Magnitude
+            if head and headOnly and part.Name ~= "Head" then away = math.huge end
             if away > 0.5 and away <= range then
                 local score = away
                 if ahead then
@@ -271,7 +272,7 @@ local function pick(from, range, ahead, head, bossOnly)
         if seen and (not head or f.part.Name ~= "Head" or first == nil or first == f.part) then return f.z, f.part end
         if seen and not second then second = f end
     end
-    if second then return second.z, second.part end
+    if second and not (head and headOnly) then return second.z, second.part end
     return nil
 end
 local function gunNumbers(tool, name)
@@ -293,7 +294,7 @@ local function aimShots(tool, shots, muzzle, misc)
     if versus or not (aimOn or pressing) or tool ~= gunInHand() then return shots, misc end
     local from = muzzle.WorldPosition
     local gun = gunNumbers(tool, misc.ModuleName)
-    local head = headOn and not gun.ExplosiveEnabled
+    local head = (headOn or headOnly) and not gun.ExplosiveEnabled
     local middle = typeof(misc.MousePosition) == "Vector3" and (misc.MousePosition - from).Unit or shots[1][1]
     local bossFirst = pressing and autoBoss
     if head and aimOn and not bossFirst then -- your own shot already hits a head: leave it
@@ -347,6 +348,7 @@ end, "aim")
 aimBox:addSlider("Aim Width", "How far from your crosshair a zombie may be.", 2, 60, aimWidth, function(v) aimWidth = v end, { suffix = "°", flag = "aimWidth" })
 aimBox:addSlider("Aim Distance", "Farther zombies are left alone.", 20, 500, aimRange, function(v) aimRange = v end, { suffix = " studs", flag = "aimRange" })
 aimBox:addToggle("Aim for the Head", "Many guns do double damage there. Explosive guns always aim at the body.", true, function(on) headOn = on end, "aimHead")
+aimBox:addToggle("Only Headshots", "Never aims at a body, and Auto Shoot waits for a free head. Not for explosive guns.", false, function(on) headOnly = on end, "headOnly")
 aimBox:addToggle("Wait Until They Stand", "Skips zombies that are still climbing out of the ground. Also for Auto Shoot.", true, function(on) waitUp = on end, "waitUp")
 local autoBox = tabAim:addGroup("Auto Shoot", true)
 local function press(signal)
@@ -366,7 +368,12 @@ local function checkAuto()
     local tool = autoOn and not versus and gunInHand()
     local char = tool and parts()
     local head = char and char:FindFirstChild("Head")
-    if not (head and pick(head.Position, autoRange, nil, false, autoBoss)) then return letGo() end
+    local from, onlyHead = head and head.Position, false
+    if from and headOnly and not gunNumbers(tool).ExplosiveEnabled then -- judged from the gun, or the shot could still find no head
+        local muzzle = tool:FindFirstChild("GunFirePoint1", true)
+        from, onlyHead = muzzle and muzzle:IsA("Attachment") and muzzle.WorldPosition or from, true
+    end
+    if not (from and pick(from, autoRange, nil, onlyHead, autoBoss)) then return letGo() end
     if pressing == tool and os.clock() - pressedAt < 0.5 then return end -- again now and then, to go on after a reload
     if press("MouseButton1Down") then pressing, pressedAt = tool, os.clock() end
 end
