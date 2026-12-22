@@ -18,7 +18,7 @@ local env = (type(getgenv) == "function" and getgenv()) or _G
 local UI = CoolGUI.new({
     title        = "Fish Evolve",
     subtitle     = "Speed, view and food",
-    version      = "v1.5",
+    version      = "v1.6",
     glyph        = "F",
     theme        = "obsidian",
     configFolder = "FishEvolve",
@@ -91,66 +91,6 @@ do
     end)
 end
 
--- === ABILITY ===
--- Holding boost charges the ability: the game notes when you started (chargeStart), and on release sends how much of a second
--- that was. Half a second is enough for the ability. Moving the start back makes the charge fill faster.
--- Boosts refill by eating, and the server counts them, so the most this can do is use each one the moment it is there.
-local quickOn, quickPercent, repeatOn, myFish = false, 50, false, nil
-local finGame, readState -- the game's own table of functions, and your numbers; both found further down
-local ability = tabFish:addGroup("Ability", true)
-ability:addToggle("Faster Ability", "Charges your ability sooner while you hold boost.", false, function(on) quickOn = on end, "quickOn")
-ability:addSlider("Charge Time", "100% is normal. Double-click the number to type 5 to 100.", 20, 100, quickPercent, function(v) quickPercent = v end, { step = 5, suffix = "%", flag = "quick", typeMin = 5, typeMax = 100, typeStep = 1 })
-ability:addToggle("Repeat While Held", "Keep holding boost: it goes off again as soon as you have one ready.", false, function(on) repeatOn = on end, "repeatOn")
-ability:addLabel("Boosts refill when you eat, not with time, and the server counts them. More food means more abilities, so Auto Eat helps. With a charge time below 20% almost every quick tap becomes the ability.")
-do
-    local began, set -- when you really started to hold, and what this made of it
-    UI:track(RunService.Heartbeat:Connect(function()
-        local me = myFish
-        if not (me and rawget(me, "charging") and type(me.chargeStart) == "number") then set = nil; return end
-        if me.chargeStart ~= set then began = me.chargeStart end -- a new hold
-        if not quickOn then
-            if set then me.chargeStart = began end
-            set = nil
-            return
-        end
-        local now = os.clock()
-        set = now - (now - began) * 100 / quickPercent
-        me.chargeStart = set
-    end))
-
-    -- Repeat: lets go and presses again for you, through the function the game made for gamepads
-    local Input = game:GetService("UserInputService")
-    local heldSince, nextPress = nil, 0
-    local function isBoost(input) return input.UserInputType == Enum.UserInputType.MouseButton1 or input.KeyCode == Enum.KeyCode.Space end
-    UI:track(Input.InputBegan:Connect(function(input, taken)
-        if isBoost(input) and not taken then heldSince = os.clock()
-        elseif input.UserInputType == Enum.UserInputType.MouseButton2 then heldSince = nil end -- the game's own way to call it off
-    end))
-    UI:track(Input.InputEnded:Connect(function(input) if isBoost(input) then heldSince = nil end end))
-    UI:track(Input.WindowFocusReleased:Connect(function() heldSince = nil end))
-    UI:track(RunService.Heartbeat:Connect(function()
-        local me, now = myFish, os.clock()
-        if not (repeatOn and heldSince and me and finGame and readState and Shared) then return end
-        local animal = Shared.Animals[me.animal]
-        if not animal then return end
-        if me.charging then
-            local need = math.max(tonumber(me.chargeNeed) or 0.5, animal.yawn and animal.yawn.charge or 0) + 0.03
-            if (me.bars or 0) >= 1 and now - me.chargeStart >= need then
-                nextPress = now + 0.32 -- the game ignores a boost within 0.3 seconds of the last one
-                pcall(finGame.padBoost, false)
-            end
-            return
-        end
-        -- For these, pressing again would stop or drop what they are doing
-        if animal.ball or animal.jet or animal.inflate or animal.spray or animal.megaBar then return end
-        if now < nextPress or now - heldSince < 0.35 or (me.bars or 0) < 1 or now < (me.yawnLock or 0) then return end
-        local state = readState()
-        if not state or state.grabbing or state.grabbedBy or state.swallowed or state.orcaGrab or state.net or me.ride or me.grabHold then return end
-        nextPress = now + 0.32
-        pcall(finGame.padBoost, true)
-    end))
-end
-
 -- === LIVE ===
 -- Your own fish and the server's copy of it, read from the game's speedMult function. Only looks.
 local live = tabFish:addGroup("Right Now", true)
@@ -191,11 +131,6 @@ local function readFish()
     return me, nil
 end
 
-readState = function()
-    local ok, _, _, _, state = pcall(readFish)
-    return ok and state or nil
-end
-
 local lastX, lastY, lastCopy, tries, farFor, warned = nil, nil, nil, 0, 0, false
 UI:loop(0.5, function(dt)
     if not speedMult then
@@ -206,7 +141,6 @@ UI:loop(0.5, function(dt)
         if not speedMult then return end
     end
     local ok, me, copy = pcall(readFish)
-    myFish = ok and copy and me or nil
     playing = not ok or (me and copy) ~= nil -- in the menu the game tells the server how wide your view is, so leave it alone there
     if not (ok and me and copy) then
         lastX, lastCopy, farFor = nil, nil, 0
@@ -253,7 +187,6 @@ do
         if not (Shared and getUpvalues and env.getgc) then return nil end
         for _, value in ipairs(env.getgc(true)) do
             if type(value) == "table" and type(rawget(value, "foodPos")) == "function" and rawget(value, "foodN") then
-                if type(rawget(value, "padBoost")) == "function" then finGame = value end
                 for _, list in pairs(getUpvalues(value.foodPos)) do if type(list) == "table" then return list end end
             end
         end
