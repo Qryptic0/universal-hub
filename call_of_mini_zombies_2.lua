@@ -9,6 +9,9 @@
 --     the same hit sent more than once (one bullet hurts a zombie once), an extra bullet in a shot (the whole shot is
 --     refused), shots without ammo (no damage), and a faster reload (it takes its own time). Spare ammo is endless already.
 --     An explosion of 80 studs instead of 10 hurt a zombie 12 studs away, but none of the 15 at 21 to 56 studs.
+--     Shooting faster: with a Gatling the server took about 13.5 hits per second at 1x, 1.5x, 2x, 3x and 5x alike.
+--     One bullet through several zombies (PenetrationAmount): never more hits counted than bullets.
+--   What does count: the head. HeadshotMultiplier is 2 on many guns.
 --   Zombies: models with a ZombieId, bosses have IsBoss. You see a copy of them in workspace.ClientZombieVisuals.
 -- Against other players (VS) the gun mods and aim help pause: they are for zombies.
 
@@ -30,7 +33,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Call of Mini Zombies 2",
     subtitle     = "Gun mods, aim and zombie ESP",
-    version      = "v1.2",
+    version      = "v1.3",
     glyph        = "Z",
     theme        = "obsidian",
     configFolder = "CallOfMiniZombies2",
@@ -109,11 +112,11 @@ local function readZombies()
 end
 
 -- === GUN MODS ===
-local mods = { rateOn = false, rate = 1.5, recoil = false, spread = false, blastOn = false, blast = 2 }
+local mods = { recoil = false, spread = false, blastOn = false, blast = 2 }
 local guns = {} -- settings module -> { orig = what the server gave, mine = what we wrote, key = the mods it was made with }
 local function modKey()
     if versus then return "" end
-    return (mods.rateOn and "f" .. mods.rate or "") .. (mods.recoil and "r" or "") .. (mods.spread and "s" or "")
+    return (mods.recoil and "r" or "") .. (mods.spread and "s" or "")
         .. (mods.blastOn and "b" .. mods.blast or "")
 end
 local function changed(setting, orig)
@@ -124,9 +127,6 @@ local function changed(setting, orig)
         local v = stats[name]
         if v == nil then v = base[name] end
         if type(v) == "number" and v > 0 and v < math.huge then stats[name] = math.min(v * by, most or math.huge) end
-    end
-    if mods.rateOn then
-        for _, name in ipairs({ "FireRate", "BurstRate", "MaximumFireRate", "ShotgunPumpinSpeed" }) do scale(name, 1 / mods.rate) end
     end
     if mods.recoil then stats.Recoil, stats.CameraRecoilingEnabled = 0, false end
     if mods.spread then stats.Spread, stats.MaxSpread, stats.IncreaseSpreadOnFire = 0, 0, false end
@@ -189,8 +189,6 @@ info:addLabel("The server sends this damage back, so it is real. If a mod doesn'
 local fire = tabGuns:addGroup("Gun Mods", true)
 fire:addToggle("No Recoil", "Your view stays still when you shoot.", false, mod("recoil"), "noRecoil")
 fire:addToggle("No Spread", "Every bullet goes where you aim.", false, mod("spread"), "noSpread")
-fire:addToggle("Fire Rate", "Shoots faster. The server may ignore shots that come too fast.", false, mod("rateOn"), "rateOn")
-fire:addSlider("Fire Speed", "1.5 is one and a half times as fast.", 1, 5, mods.rate, mod("rate"), { step = 0.1, suffix = "x", flag = "rate" })
 fire:addToggle("Bigger Explosions", "For rocket and grenade guns. A small gain at most.", false, mod("blastOn"), "blastOn")
 fire:addSlider("Explosion Size", "More than 2x does nothing: the server skips zombies that far away.", 1, 2, mods.blast, mod("blast"), { step = 0.1, suffix = "x", flag = "blast" })
 local hits, lastHit = {}, nil
@@ -215,6 +213,7 @@ end
 local aimOn, aimWidth, aimRange, headOn, autoOn, autoRange, pressing = false, 12, 200, true, false, 80, nil
 local sight = RaycastParams.new()
 sight.FilterType, sight.IgnoreWater = Enum.RaycastFilterType.Exclude, true
+-- Can you hit it from here? Also returns the part a bullet would hit first, which may belong to a zombie in front of it
 local function canSee(from, zombie, at)
     local skip = { workspace.CurrentCamera }
     for _, plr in ipairs(Players:GetPlayers()) do
@@ -229,11 +228,15 @@ local function canSee(from, zombie, at)
         local hit = workspace:Raycast(from, at - from, sight)
         if not hit then return true end
         local model = hit.Instance:FindFirstAncestorOfClass("Model")
-        if hit.Instance:IsDescendantOf(zombie.model) or isZombie(model) then return true end
+        if hit.Instance:IsDescendantOf(zombie.model) or isZombie(model) then return true, hit.Instance end
         if hit.Instance.Transparency < 1 then return false end
         table.insert(skip, hit.Instance) -- invisible walls
     end
     return false
+end
+-- A bit above the middle of a head: the body reaches up into its lower half
+local function headSpot(part)
+    return part.Name == "Head" and part.Position + Vector3.new(0, part.Size.Y * 0.2, 0) or part.Position
 end
 -- The best zombie from a point. ahead = only close to this direction, otherwise the nearest one
 local function pick(from, range, ahead, head)
@@ -254,9 +257,14 @@ local function pick(from, range, ahead, head)
         end
     end
     table.sort(found, function(a, b) return a.score < b.score end)
+    local second -- no head is free: shoot the first one anyway
     for i = 1, math.min(#found, 6) do
-        if canSee(from, found[i].z, found[i].part.Position) then return found[i].z, found[i].part end
+        local f = found[i]
+        local seen, first = canSee(from, f.z, headSpot(f.part))
+        if seen and (not head or f.part.Name ~= "Head" or first == nil or first == f.part) then return f.z, f.part end
+        if seen and not second then second = f end
     end
+    if second then return second.z, second.part end
     return nil
 end
 local function gunNumbers(tool, name)
@@ -267,7 +275,7 @@ local function gunNumbers(tool, name)
 end
 -- Slow rockets and falling grenades need to go where the zombie will be
 local function leadTo(from, z, part, gun)
-    local at, speed = part.Position, tonumber(gun.BulletSpeed) or 2000
+    local at, speed = headSpot(part), tonumber(gun.BulletSpeed) or 2000
     if speed <= 0 or speed >= 1500 then return at end
     local t = math.min((at - from).Magnitude / speed, 1.5)
     at += z.root.AssemblyLinearVelocity * t
@@ -280,6 +288,11 @@ local function aimShots(tool, shots, muzzle, misc)
     local gun = gunNumbers(tool, misc.ModuleName)
     local head = headOn and not gun.ExplosiveEnabled
     local middle = typeof(misc.MousePosition) == "Vector3" and (misc.MousePosition - from).Unit or shots[1][1]
+    if head and aimOn then -- your own shot already hits a head: leave it
+        sight.FilterDescendantsInstances = { LocalPlayer.Character, workspace.CurrentCamera, workspace:FindFirstChild("ClientZombieVisuals") }
+        local hit = workspace:Raycast(from, middle * aimRange, sight)
+        if hit and hit.Instance.Name == "Head" and isZombie(hit.Instance:FindFirstAncestorOfClass("Model")) then return shots, misc end
+    end
     local z, part
     if aimOn then z, part = pick(from, aimRange, middle, head) end
     if not z and pressing then z, part = pick(from, autoRange, nil, head) end
