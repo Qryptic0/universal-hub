@@ -6,7 +6,7 @@
 -- speedMult asks FinShared.bloodMoonMul("spd") for the Blood Moon speed bonus, and nothing else asks for "spd",
 -- so that one function is where the slider goes in. Other players, bites and skills are not touched.
 
-local CoolGUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.11/library.lua"))()
+local CoolGUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.12/library.lua"))()
 local DEFAULT_HUB = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/universal.lua"
 
 local Players = game:GetService("Players")
@@ -18,7 +18,7 @@ local env = (type(getgenv) == "function" and getgenv()) or _G
 local UI = CoolGUI.new({
     title        = "Fish Evolve",
     subtitle     = "Speed, view and food",
-    version      = "v1.3",
+    version      = "v1.4",
     glyph        = "F",
     theme        = "obsidian",
     configFolder = "FishEvolve",
@@ -34,8 +34,8 @@ local tabSettings = UI:addTab("Settings", catMisc, { icon = "gear" })
 local speedOn, percent = false, 125
 local speed = tabFish:addGroup("Speed", true)
 local speedSwitch = speed:addToggle("Change Speed", "Right-click this switch to give it a key or mouse button.", false, function(on) speedOn = on end, "speedOn")
-local speedSlider = speed:addSlider("Swim Speed", "100% is normal. Start low: a big jump is easier to notice.", 50, 300, percent, function(v) percent = v end, { step = 5, suffix = "%", flag = "speed" })
-speed:addLabel("Works for every animal, also after you evolve or respawn. Walking on land stays at normal speed.")
+local speedSlider = speed:addSlider("Swim Speed", "100% is normal. Double-click the number to type 10 to 1000.", 50, 300, percent, function(v) percent = v end, { step = 5, suffix = "%", flag = "speed", typeMin = 10, typeMax = 1000, typeStep = 0.5 })
+speed:addLabel("Works for every animal, also after you evolve or respawn. Walking on land stays at normal speed. Start low: a big jump is easier to notice, and the server may not accept it.")
 
 local Shared
 do
@@ -67,7 +67,7 @@ end
 local viewOn, viewPercent, playing = false, 150, true
 local view = tabFish:addGroup("View", true)
 view:addToggle("Change Field of View", "Right-click this switch to give it a key or mouse button.", false, function(on) viewOn = on end, "fovOn")
-view:addSlider("Field of View", "100% is normal. Higher shows more of the sea around you.", 70, 300, viewPercent, function(v) viewPercent = v end, { step = 5, suffix = "%", flag = "fov" })
+view:addSlider("Field of View", "Higher shows more sea. Double-click the number to type 10 to 1000.", 70, 300, viewPercent, function(v) viewPercent = v end, { step = 5, suffix = "%", flag = "fov", typeMin = 10, typeMax = 1000, typeStep = 0.5 })
 do
     local STEP = "FishEvolveView"
     local gameFov, myFov -- what the game wanted, and what this made of it
@@ -89,6 +89,32 @@ do
         local cam = workspace.CurrentCamera
         if myFov and cam and cam.FieldOfView == myFov then cam.FieldOfView = gameFov end
     end)
+end
+
+-- === ABILITY ===
+-- Holding boost charges the ability: the game notes when you started (chargeStart), and on release sends how much of a second
+-- that was. Half a second is enough for the ability. Moving the start back makes the charge fill faster.
+-- How soon you can boost again is up to the server, which counts your boosts itself.
+local quickOn, quickPercent, myFish = false, 50, nil
+local ability = tabFish:addGroup("Ability", true)
+ability:addToggle("Faster Ability", "Charges your ability sooner while you hold boost.", false, function(on) quickOn = on end, "quickOn")
+ability:addSlider("Charge Time", "100% is normal. Double-click the number to type 5 to 100.", 20, 100, quickPercent, function(v) quickPercent = v end, { step = 5, suffix = "%", flag = "quick", typeMin = 5, typeMax = 100, typeStep = 1 })
+ability:addLabel("A quick tap is still a normal boost, but below 20% almost every tap becomes the ability. The pause before you can boost again stays the same, because the server decides that.")
+do
+    local began, set -- when you really started to hold, and what this made of it
+    UI:track(RunService.Heartbeat:Connect(function()
+        local me = myFish
+        if not (me and rawget(me, "charging") and type(me.chargeStart) == "number") then set = nil; return end
+        if me.chargeStart ~= set then began = me.chargeStart end -- a new hold
+        if not quickOn then
+            if set then me.chargeStart = began end
+            set = nil
+            return
+        end
+        local now = os.clock()
+        set = now - (now - began) * 100 / quickPercent
+        me.chargeStart = set
+    end))
 end
 
 -- === LIVE ===
@@ -141,6 +167,7 @@ UI:loop(0.5, function(dt)
         if not speedMult then return end
     end
     local ok, me, copy = pcall(readFish)
+    myFish = ok and copy and me or nil
     playing = not ok or (me and copy) ~= nil -- in the menu the game tells the server how wide your view is, so leave it alone there
     if not (ok and me and copy) then
         lastX, lastCopy, farFor = nil, nil, 0
