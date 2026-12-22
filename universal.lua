@@ -18,7 +18,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Universal Hub",
     subtitle     = "Any game",
-    version      = "v1.10",
+    version      = "v1.11",
     glyph        = "U",
     configFolder = "UniversalHub",
     perPlace     = true, -- a speed that is fine in one game can get you kicked in another
@@ -33,6 +33,14 @@ local function parts()
     return char, char:FindFirstChildOfClass("Humanoid"), char:FindFirstChild("HumanoidRootPart")
 end
 
+-- The Network page puts your character somewhere else for the moment the server is told where you are.
+-- While it stands there, at = that spot and real = where you really are
+local away = { at = nil, real = nil, root = nil }
+local function isAway(root)
+    return away.at ~= nil and away.root == root and (root.Position - away.at.Position).Magnitude < 0.05
+end
+local function realCFrame(root) return isAway(root) and away.real or root.CFrame end
+
 local function moveTo(cf)
     local char, hum, root = parts()
     if not root then
@@ -41,7 +49,11 @@ local function moveTo(cf)
     end
     if hum and hum.SeatPart then hum.Sit = false end
     root.AssemblyLinearVelocity = Vector3.zero
-    char:PivotTo(cf)
+    if isAway(root) then
+        away.real, away.speed = cf, Vector3.zero
+    else
+        char:PivotTo(cf)
+    end
     return true
 end
 
@@ -78,6 +90,7 @@ local tabAuto    = UI:addTab("Auto", catPlayer, { icon = "play" })
 local tabPlayers = UI:addTab("Players", catGame, { icon = "users" })
 local tabWorld   = UI:addTab("World", catGame, { icon = "globe" })
 local tabServer  = UI:addTab("Server", catMisc, { icon = "server" })
+local tabNet     = UI:addTab("Network", catMisc, { icon = "target" })
 local tabPerf    = UI:addTab("Performance", catMisc, { icon = "chart" })
 local tabNew     = UI:addTab("New Hub", catMisc, { icon = "code" })
 local tabSettings = UI:addTab("Settings", catMisc, { icon = "gear" })
@@ -320,7 +333,7 @@ end
 local function drawTags()
     local _, _, me = parts()
     local cam = workspace.CurrentCamera
-    local from = me and me.Position or (cam and cam.CFrame.Position)
+    local from = me and realCFrame(me).Position or (cam and cam.CFrame.Position)
     for _, plr in ipairs(Players:GetPlayers()) do
         local char = plr ~= LocalPlayer and plr.Character
         local root = char and char:FindFirstChild("HumanoidRootPart")
@@ -417,7 +430,7 @@ places:addButtonRow("Places", "Save where you stand and go back later.", {
     { text = "Save", style = "success", callback = function()
         local _, _, root = parts()
         if not root then return UI:notify("No character", "Wait until you have spawned.", "warning") end
-        local here = { root.CFrame:GetComponents() }
+        local here = { realCFrame(root):GetComponents() }
         UI:prompt("Name this place", "Name", function(name)
             name = name:match("^%s*(.-)%s*$")
             if name == "" then return end
@@ -453,7 +466,7 @@ UI:track(UserInputService.InputBegan:Connect(function(input, used)
     params.FilterType, params.FilterDescendantsInstances = Enum.RaycastFilterType.Exclude, { char }
     local hit = workspace:Raycast(ray.Origin, ray.Direction * 5000, params)
     local _, _, root = parts()
-    if hit and root then moveTo(root.CFrame.Rotation + hit.Position + Vector3.new(0, 3.5, 0)) end
+    if hit and root then moveTo(realCFrame(root).Rotation + hit.Position + Vector3.new(0, 3.5, 0)) end
 end))
 
 local finder = tabWorld:addGroup("Find Objects", true)
@@ -492,7 +505,7 @@ local function search()
         end
     end
     local _, _, root = parts()
-    local from = root and root.Position or Vector3.zero
+    local from = root and realCFrame(root).Position or Vector3.zero
     local away = {}
     for _, obj in ipairs(out) do away[obj] = (middleOf(obj) - from).Magnitude end
     table.sort(out, function(a, b) return away[a] < away[b] end)
@@ -549,7 +562,7 @@ finder:addButton("Go to the Nearest", "Puts you on top of it.", "Go", function()
     local obj = (showFound() or found)[1]
     local _, _, root = parts()
     if not obj then return UI:notify("Nothing found", "Nothing near you is called " .. findText .. ". Far away things may not have loaded.", "warning") end
-    if root then moveTo(root.CFrame.Rotation + middleOf(obj) + Vector3.new(0, 4, 0)) end
+    if root then moveTo(realCFrame(root).Rotation + middleOf(obj) + Vector3.new(0, 4, 0)) end
 end, "accent")
 UI:loop(10, function() if findOn and findText ~= "" then showFound() end end)
 UI:onUnload(clearFound)
@@ -751,6 +764,206 @@ end)
 tabServer:addGroup("This Server", true):addCopyRow("Copy Server ID", "Lets a friend find this exact server.", function() return game.JobId end, "Copy")
 
 -- === PERFORMANCE ===
+-- === NETWORK ===
+-- Your own PC moves your character and tells the server where it is, right after each frame. So for just that moment
+-- the character stands somewhere else, and before the next picture is drawn it is back. Only the server and the
+-- other players notice. No packets are changed.
+local stayOn, offsetOn, lagOn, ghostOn, bringBack = false, false, false, true, true
+local offX, offY, offZ, lagTime = 0, 10, 0, 0.5
+local stayAt, lagAt, lagFrom, netRoot = nil, nil, 0, nil
+
+local function whoMoves(root) -- true when your PC decides where you are, else false and the reason
+    local ok, mode = pcall(function() return workspace.AuthorityMode end)
+    if ok and typeof(mode) == "EnumItem" and mode.Name == "Server" then return false, "The server decides" end
+    local owned, mine = pcall(function() return env.isnetworkowner(root) end)
+    if owned and mine == false then return false, "The server decides" end
+    return true, "You decide"
+end
+local function comeBack()
+    local root, at = away.root, away.at
+    if not at then return end
+    if root.Parent and isAway(root) then -- else something moved you meanwhile, and that counts
+        root.CFrame = away.real
+        root.AssemblyLinearVelocity, root.AssemblyAngularVelocity = away.speed, away.spin
+    end
+    away.at, away.real, away.root = nil, nil, nil
+end
+local function serverSpot(real) -- where the server should think you are
+    local spot = real
+    if stayOn then
+        stayAt = stayAt or real
+        spot = stayAt
+    elseif lagOn then
+        if not lagAt or os.clock() - lagFrom >= lagTime then lagAt, lagFrom = real, os.clock() end
+        spot = lagAt
+    end
+    if offsetOn then spot = spot * CFrame.new(offX, offY, -offZ) end
+    local floor = workspace.FallenPartsDestroyHeight + 20 -- the server deletes characters that are too low
+    if spot.Position.Y < floor and real.Position.Y > floor then spot += Vector3.yAxis * (floor - spot.Position.Y) end
+    return spot
+end
+local stay, ghost, drawGhost
+local function endStay() -- without going back: you died or got a new character
+    stayAt = nil
+    stay.setAndApply(false)
+end
+local function goAway()
+    if away.at or not UI:isAlive() then return end
+    local _, hum, root = parts()
+    if root ~= netRoot then
+        lagAt = nil
+        if netRoot and stayOn then endStay() end
+        netRoot = root
+    end
+    if not (stayOn or offsetOn or lagOn) or not (hum and root) then return end
+    if hum.Health <= 0 then
+        if stayOn then endStay() end
+        return
+    end
+    if root.Anchored or hum.SeatPart or not whoMoves(root) then return end -- a seat would take the whole car along
+    local real = root.CFrame
+    local spot = serverSpot(real)
+    away.real, away.speed, away.spin, away.root = real, root.AssemblyLinearVelocity, root.AssemblyAngularVelocity, root
+    root.CFrame = spot
+    if stayOn or lagOn then root.AssemblyLinearVelocity, root.AssemblyAngularVelocity = Vector3.zero, Vector3.zero end
+    away.at = spot
+end
+-- Last of everything that runs after a frame, so other scripts still see where you really are
+UI:track(RunService.Heartbeat:Connect(function()
+    if stayOn or offsetOn or lagOn or ghost then
+        task.defer(function()
+            goAway()
+            drawGhost()
+        end)
+    end
+end))
+RunService:BindToRenderStep("UniversalHubNetwork", 0, comeBack)
+UI:track(RunService.Stepped:Connect(comeBack)) -- no pictures are drawn while the window is minimized
+UI:onUnload(function()
+    RunService:UnbindFromRenderStep("UniversalHubNetwork")
+    comeBack()
+    if stayOn and bringBack and stayAt then moveTo(stayAt) end
+end)
+
+local function canStart()
+    local _, _, root = parts()
+    if root and not whoMoves(root) then
+        UI:notify("Does nothing in this game", "The server decides where you are here, so it can't be told anything else.", "warning", 6)
+    end
+end
+local netStay = tabNet:addGroup("Stay Behind", true)
+stay = netStay:addToggle("Stay Behind", "Others keep seeing you here while you walk on.", false, function(on)
+    if on then
+        stayOn, stayAt = true, nil
+        canStart()
+    else
+        stayOn = false
+        if stayAt and bringBack then moveTo(stayAt) end
+        stayAt = nil
+    end
+end, "netStay")
+netStay:addToggle("Bring Me Back", "Puts you back there when you switch it off. Off: others see you jump to where you are.", true, function(on) bringBack = on end, "netBack")
+
+local netOffset = tabNet:addGroup("Offset", true)
+netOffset:addToggle("Offset", "Others see you next to where you really are.", false, function(on)
+    offsetOn = on
+    if on then canStart() end
+end, "netOffset")
+netOffset:addSlider("Up", "Below 0 is down.", -100, 100, offY, function(v) offY = v end, { suffix = " studs", flag = "netUp" })
+netOffset:addSlider("Right", "Below 0 is left.", -100, 100, offX, function(v) offX = v end, { suffix = " studs", flag = "netRight" })
+netOffset:addSlider("Ahead", "Below 0 is behind you.", -100, 100, offZ, function(v) offZ = v end, { suffix = " studs", flag = "netAhead" })
+
+local netLag = tabNet:addGroup("Fake Lag", true)
+netLag:addToggle("Fake Lag", "Others see you move in jumps. Does nothing while you stay behind.", false, function(on)
+    lagOn, lagAt = on, nil
+    if on then canStart() end
+end, "netLag")
+netLag:addSlider("Time Between Jumps", "How long you stand still for others.", 0.1, 3, lagTime, function(v) lagTime = v end, { step = 0.1, suffix = " s", flag = "netLagTime" })
+
+local netGhost = tabNet:addGroup("Server Ghost", true)
+local function dropGhost()
+    if not ghost then return end
+    ghost.model:Destroy()
+    ghost.board:Destroy()
+    ghost = nil
+end
+netGhost:addToggle("Show Where Others See You", "A see-through copy of you. Only you can see it.", true, function(on)
+    ghostOn = on
+    if not on then dropGhost() end
+end, "netGhost")
+local function makeGhost(char, root)
+    local model = Instance.new("Model")
+    model.Name = "UniversalHubGhost"
+    model.WorldPivot = realCFrame(root)
+    for _, part in ipairs(char:GetDescendants()) do
+        if part:IsA("BasePart") and part.Transparency < 1 then
+            local ok, copy = pcall(function() return part:Clone() end)
+            if ok and copy then
+                for _, child in ipairs(copy:GetChildren()) do
+                    if not child:IsA("DataModelMesh") then child:Destroy() end
+                end
+                copy.Anchored, copy.CanCollide, copy.CanTouch, copy.CanQuery = true, false, false, false
+                copy.CFrame = model.WorldPivot * root.CFrame:ToObjectSpace(part.CFrame)
+                copy.Color, copy.Transparency, copy.CastShadow = Color3.fromRGB(120, 190, 255), 0.6, false
+                copy.Parent = model
+            end
+        end
+    end
+    local board = Instance.new("BillboardGui")
+    board.Size, board.StudsOffset, board.AlwaysOnTop = UDim2.fromOffset(200, 20), Vector3.new(0, 4, 0), true
+    local text = Instance.new("TextLabel")
+    text.Size, text.BackgroundTransparency, text.Text = UDim2.fromScale(1, 1), 1, "Others see you here"
+    text.Font, text.TextSize, text.TextStrokeTransparency = Enum.Font.GothamBold, 13, 0.4
+    text.TextColor3 = Color3.fromRGB(150, 205, 255)
+    text.Parent = board
+    board.Parent = UI.ScreenGui
+    ghost = { model = model, board = board, root = root }
+end
+local shownAt -- where the server was last told you are, nil when that is simply where you are
+function drawGhost()
+    shownAt = away.at
+    local char, _, root = parts()
+    if not (ghostOn and shownAt and root) or not UI:isAlive() then return dropGhost() end
+    if ghost and ghost.root ~= root then dropGhost() end
+    if not ghost then makeGhost(char, root) end
+    local apart = (shownAt.Position - away.real.Position).Magnitude > 1
+    ghost.model:PivotTo(shownAt)
+    ghost.model.Parent = apart and workspace or nil
+    ghost.board.Adornee, ghost.board.Enabled = ghost.model:FindFirstChildWhichIsA("BasePart"), apart
+end
+UI:onUnload(dropGhost)
+
+local info = tabNet:addGroup("Network Info", true)
+local netStats = info:addStatGrid({
+    { id = "ping", label = "Ping", value = "-" },
+    { id = "who", label = "Your Position", value = "-" },
+    { id = "down", label = "Data In", value = "-" },
+    { id = "up", label = "Data Out", value = "-" },
+    { id = "apart", label = "Others See You", value = "-" },
+    { id = "moves", label = "Movement Sent", value = "-" },
+}, 2)
+UI:loop(0.5, function()
+    local stats = game:GetService("Stats")
+    local function read(fn, form)
+        local ok, v = pcall(fn)
+        return ok and type(v) == "number" and form:format(v) or "-"
+    end
+    local _, _, root = parts()
+    local who = "-"
+    if root then _, who = whoMoves(root) end
+    if not (stayOn or offsetOn or lagOn) then shownAt = nil end
+    local apart = root and shownAt and (shownAt.Position - realCFrame(root).Position).Magnitude
+    netStats.setMany({
+        ping = read(function() return stats.Network.ServerStatsItem["Data Ping"]:GetValue() end, "%.0f ms"),
+        down = read(function() return stats.DataReceiveKbps end, "%.1f KB/s"),
+        up = read(function() return stats.DataSendKbps end, "%.1f KB/s"),
+        moves = read(function() return stats.PhysicsSendKbps end, "%.1f KB/s"),
+        who = who,
+        apart = apart and apart > 1 and ("%.0f studs away"):format(apart) or root and "Where you are" or "-",
+    })
+end)
+tabNet:addGroup("Good to Know", true):addLabel("Hits and pickups can count at the spot others see. Does nothing while you sit. If the game moves you itself, like at a new round, switch these off first. Games that check for teleporting can kick or ban you.")
+
 local perf = tabPerf:addGroup("Less Lag", true)
 local lowOn, lowKeep, qualityKeep = false, override(), override()
 local EFFECTS = { "ParticleEmitter", "Trail", "Beam", "Smoke", "Fire", "Sparkles", "PostEffect" }
@@ -1211,6 +1424,9 @@ end
 
 tabSettings:addSettingsPreset()
 UI:applyAutoLoad()
+for _, flag in ipairs({ "netStay", "netOffset", "netLag" }) do -- never start with these on, you would not notice
+    if UI:getFlag(flag) then UI:setFlag(flag, false) end
+end
 
 -- === NEXT TO A GAME'S OWN HUB ===
 -- Switches that hub has too stay off here while it is open, and come back when it closes
