@@ -9,6 +9,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/universal-hu
 | File | Purpose |
 | --- | --- |
 | `hub.lua` | Picks and loads the right hub. The list of games is at the top |
+| `fish_evolve.lua` | Hub for Fish Evolve: swim speed, and how far the server is behind you |
 | `universal.lua` | The default hub, made with [Cool GUI](https://github.com/Qryptic0/cool-gui) |
 
 ## Give a game its own hub
