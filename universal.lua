@@ -18,11 +18,13 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Universal Hub",
     subtitle     = "Any game",
-    version      = "v1.8",
+    version      = "v1.9",
     glyph        = "U",
     configFolder = "UniversalHub",
     perPlace     = true, -- a speed that is fine in one game can get you kicked in another
 })
+local quiet = shared ~= nil and shared.quiet == true -- opened by itself next to a game's hub
+if quiet then UI:setVisible(false) end
 
 -- === HELPERS ===
 local function parts()
@@ -216,6 +218,61 @@ UI:track(RunService.Heartbeat:Connect(function(dt)
     clickWait = math.max(clickWait + 1 / clickSpeed, 0) -- keeps the exact pace at any frame rate
     clickOnce()
 end))
+
+local presser = tabAuto:addGroup("Key Presser", true)
+local pressOn, pressKey, pressHold, pressEvery, pressWait, keyIsDown = false, Enum.KeyCode.E, false, 1, 0, nil
+local function sendKey(key, down) game:GetService("VirtualInputManager"):SendKeyEvent(down, key, false, game) end
+local function letGo()
+    if keyIsDown then sendKey(keyIsDown, false) end
+    keyIsDown = nil
+end
+local function badKey(key)
+    if not key then return "Choose a key first." end
+    if key.EnumType ~= Enum.KeyCode then return "Only keyboard keys work here. Use the Auto Clicker for the mouse." end
+    if key == UI:getToggleKey() then return "That key shows and hides this window. Choose another one." end
+end
+presser:addToggle("Press a Key", "Waits while you type in a text box.", false, function(on)
+    pressOn, pressWait = on, 0
+    if not on then letGo() end
+    local why = on and badKey(pressKey)
+    if why then UI:notify("Nothing to press", why, "warning") end
+end, "pressOn")
+local keyRow = presser:addKeybind("Key", "Click, then press the key you want.", pressKey, function(key)
+    letGo()
+    pressKey, pressWait = key, 0
+    local why = pressOn and badKey(key)
+    if why then UI:notify("Nothing to press", why, "warning") end
+end, nil, "pressKey")
+presser:addDropdown("How", "Hold W to keep walking, for example.", { "Again and Again", "Hold Down" }, 1, function(_, i)
+    letGo()
+    pressHold, pressWait = i == 2, 0
+end, "pressHow")
+presser:addSlider("Time Between Presses", "Only for Again and Again. Double-click the number to type one.", 0.1, 60, pressEvery, function(v)
+    pressEvery = v
+    pressWait = math.min(pressWait, v)
+end, { step = 0.1, suffix = " s", flag = "pressEvery" })
+UI:track(RunService.Heartbeat:Connect(function(dt)
+    if not pressOn then return end
+    -- Not while typing, and not while the row above waits for a new key: it would take this one
+    if badKey(pressKey) or UserInputService:GetFocusedTextBox() or keyRow.button.Text == "Press key..." then return letGo() end
+    pressWait -= dt
+    if pressWait > 0 then return end
+    if pressHold then
+        pressWait = 1 -- pressed again every second, in case the game or you let go of it
+        if keyIsDown and UserInputService:IsKeyDown(pressKey) then return end
+        keyIsDown = pressKey
+        return sendKey(pressKey, true)
+    end
+    pressWait = math.max(pressWait + pressEvery, 0)
+    local key = pressKey
+    keyIsDown = key
+    sendKey(key, true)
+    task.delay(math.min(0.05, pressEvery / 2), function() if keyIsDown == key and not pressHold then letGo() end end)
+end))
+UI:onUnload(function()
+    pressOn = false
+    letGo()
+end)
 
 local prompts = tabAuto:addGroup("Prompts", true)
 local quickOn, quickKeep, promptsNear = false, override(), {}
@@ -607,6 +664,12 @@ end
 UI:track(GuiService.ErrorMessageChanged:Connect(connectionLost))
 stay:addToggle("Start Again After a Hop", "Turn on if this hub is not in your executor's AutoExec folder.", false, function(on) reload = on end, "reload")
 
+if shared and shared.openWith and shared.gameHub() then -- the loader remembers this one, not the profile
+    stay:addToggle("Open With This Game's Hub", "Next time this hub opens by itself, hidden, so Auto-Rejoin always works here.", shared.openWith(), function(on)
+        if shared.openWith(on) ~= on then UI:notify("Could not save", "Your executor can't write files.", "warning") end
+    end)
+end
+
 local servers = tabServer:addGroup("Servers", true)
 local function travel(how, opts)
     local ok, src = pcall(function() return game:HttpGet("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.12/addons/serverhop.lua") end)
@@ -625,6 +688,65 @@ servers:addButton("Join This Server Again", "Fixes most stuck games.", "Rejoin",
 UI:track(TeleportService.TeleportInitFailed:Connect(function(plr, _, message)
     if plr == LocalPlayer then UI:notify("Could not hop", tostring(message), "danger") end
 end))
+
+-- === PLAYER ALERTS ===
+local alerts = tabPlayers:addGroup("Alerts", true)
+local friendOn, staffOn, staffRank, staffLeave, leaving = true, true, 100, false, false
+local byGroup = game.CreatorType == Enum.CreatorType.Group
+local ranks, told = {}, {} -- player -> { rank, role }, player -> true once you know
+alerts:addToggle("Friend Joins", "A message when a friend enters this server.", true, function(on) friendOn = on end, "friendAlert")
+local staffRows = {
+    alerts:addToggle("Staff Joins", byGroup and "A message when someone with a high rank in the game's group is here." or "This game belongs to one person, not a group, so there are no ranks to check.", true, function(on) staffOn = on end, "staffAlert"),
+    alerts:addSlider("Lowest Staff Rank", "255 is the owner. Raise it if normal players count as staff.", 2, 255, staffRank, function(v) staffRank = v end, { flag = "staffRank" }),
+    alerts:addToggle("Leave When Staff Join", "Goes to another server by itself.", false, function(on) staffLeave = on end, "staffLeave"),
+}
+if not byGroup then
+    for _, row in ipairs(staffRows) do row.setEnabled(false) end
+end
+local function meet(plr, justJoined)
+    if plr == LocalPlayer then return end
+    if justJoined then
+        task.spawn(function()
+            local ok, friend = pcall(function() return LocalPlayer:IsFriendsWith(plr.UserId) end)
+            if ok and friend and friendOn and plr.Parent then UI:notify("Friend joined", plr.DisplayName .. " is in this server now.", "success", 8) end
+        end)
+    end
+    if not byGroup then return end
+    task.spawn(function()
+        for try = 1, 3 do
+            local ok, rank, role = pcall(function() return plr:GetRankInGroup(game.CreatorId), plr:GetRoleInGroup(game.CreatorId) end)
+            if not plr.Parent then return end
+            if ok then
+                ranks[plr] = { rank, role }
+                return
+            end
+            task.wait(5 * try)
+        end
+    end)
+end
+for _, plr in ipairs(Players:GetPlayers()) do meet(plr, false) end
+UI:track(Players.PlayerAdded:Connect(function(plr) meet(plr, true) end))
+UI:track(Players.PlayerRemoving:Connect(function(plr) ranks[plr], told[plr] = nil, nil end))
+UI:loop(2, function()
+    local found
+    for plr, r in pairs(ranks) do
+        if r[1] >= staffRank then
+            found = plr
+            if staffOn and not told[plr] then
+                told[plr] = true
+                UI:notify("Staff is here", ("%s: %s, rank %d."):format(plr.DisplayName, tostring(r[2]), r[1]), "warning", 15)
+            end
+        end
+    end
+    if not (found and staffLeave) or leaving or os.clock() - joinedAt < 10 then return end
+    leaving = true
+    task.spawn(function()
+        UI:log("Leaving because of " .. found.DisplayName, "warning")
+        travel("hop", { sort = "random" })
+        task.wait(60) -- still here: no other server was free, try again
+        leaving = false
+    end)
+end)
 
 tabServer:addGroup("This Server", true):addCopyRow("Copy Server ID", "Lets a friend find this exact server.", function() return game.JobId end, "Copy")
 
@@ -1110,6 +1232,12 @@ local function share()
     end
     return new
 end
-if share() then UI:notify("Some switches are off", "This game's own hub has them too. Use them there.", "info", 6) end
+local someOff = share()
+if quiet then
+    local own = shared.gameHub()
+    if own and own:getToggleKey() == UI:getToggleKey() then UI:setToggleKey(nil) end -- else one key would swap the two windows
+    UI:notify("Universal Hub is on", "It opened hidden. Click its small button to see it.", "info", 6)
+elseif someOff then UI:notify("Some switches are off", "This game's own hub has them too. Use them there.", "info", 6)
+end
 UI:loop(2, function() share() end) -- a loop stops when its function returns false
 return UI

@@ -42,6 +42,7 @@ local GAMES = {
 ## Backup and updates
 
 - **Backup:** every version that starts properly is saved in `UniversalHub_Backup` in your executor's workspace folder. If the newest one can't be downloaded, has a typo or stops while starting, the saved one opens and a message says why. Without a saved one, the default hub opens.
+- **Next to a game's hub:** switch on *Server > Open With This Game's Hub* and the default hub opens there by itself, hidden, every time.
 - **Updates:** open hubs look for a new version every 15 minutes and show a message with a *Reload* button. Nothing restarts by itself.
 - To use both in your own hub, download the library with `getgenv()._UniversalHub.get(url)` and end the script with `return UI`.
 
@@ -54,8 +55,8 @@ It is off until you switch on *Record*. That puts a hook on the game's calls, wh
 ## What the default hub has
 
 - **Movement:** walk speed, jump power, air jump, fly, noclip
-- **Auto:** auto clicker (held tool or mouse pointer), instant prompts
-- **Players:** names, distance and health through walls, go to a player, watch a player
+- **Auto:** auto clicker (held tool or mouse pointer), key presser (again and again, or held down), instant prompts
+- **Players:** names, distance and health through walls, go to a player, watch a player, alerts when a friend or staff joins, leave when staff join
 - **World:** saved places, Ctrl + click to go, find objects by name, freecam, unlimited zoom, full bright, no fog, field of view
 - **Server:** anti-AFK, auto-rejoin, quiet or random server, rejoin
 - **Performance:** low graphics, FPS limit

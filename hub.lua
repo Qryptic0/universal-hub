@@ -131,7 +131,30 @@ local function isOpen(hub)
 end
 
 -- Opens the default hub next to a game's own hub
-function api.openDefault() return start(DEFAULT) end
+function api.openDefault()
+    if isOpen(DEFAULT) then
+        api.running[DEFAULT.name].ui:setVisible(true)
+        return true
+    end
+    return start(DEFAULT)
+end
+-- The window of the game's own hub, or nil
+function api.gameHub()
+    local own = GAMES[game.GameId]
+    return own and isOpen(own) and api.running[own.name].ui or nil
+end
+-- Should the default hub open by itself next to this game's hub? Pass true or false to change it; returns the answer
+local OPEN_FILE = FOLDER .. "/open_with_" .. game.GameId .. ".txt"
+function api.openWith(on)
+    if on ~= nil then
+        pcall(function()
+            if not env.isfolder(FOLDER) then env.makefolder(FOLDER) end
+            env.writefile(OPEN_FILE, on and "yes" or "no")
+        end)
+    end
+    local ok, text = pcall(function() return env.isfile(OPEN_FILE) and env.readfile(OPEN_FILE) end)
+    return ok and text == "yes"
+end
 -- Does the game's own hub already do this? The default hub then turns its own switch off, so they don't fight over it
 function api.has(flag)
     local own = GAMES[game.GameId]
@@ -146,6 +169,13 @@ if not ok then
         ok, why = start(DEFAULT)
         if not ok then say(DEFAULT.name .. " " .. why) end
     end
+end
+
+if ok and hub ~= DEFAULT and api.openWith() and not isOpen(DEFAULT) then
+    api.quiet = true -- it starts hidden, so it doesn't cover the game's hub
+    local fine, err = start(DEFAULT)
+    api.quiet = nil
+    if not fine then say(DEFAULT.name .. " " .. err) end
 end
 
 -- The line in AutoExec runs this copy when GitHub is down
