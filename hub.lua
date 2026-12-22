@@ -11,6 +11,7 @@
 local GAMES = {
     [767752328] = { name = "SPTS", url = "https://raw.githubusercontent.com/Qryptic0/spts-testing/main/spts_utility.lua" },
     [10775510971] = { name = "Fish Evolve", url = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/fish_evolve.lua" },
+    [10768172922] = { name = "RoWorld [World PvP]", url = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/roworld.lua" },
 }
 local DEFAULT = { name = "Universal Hub", url = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/universal.lua" }
 

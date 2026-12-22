@@ -12,6 +12,7 @@ Keep the `true`: without it Roblox reuses the copy it downloaded earlier until y
 | --- | --- |
 | `hub.lua` | Picks and loads the right hub. The list of games is at the top |
 | `fish_evolve.lua` | Hub for Fish Evolve: swim speed, field of view, best food markers, Auto Eat, hunting, fight info, danger radar, and evolution advice |
+| `roworld.lua` | Hub for RoWorld: an autopilot that picks a start, takes land, attacks, builds, sends boats and makes alliances, plus match numbers, warnings and joining the next match |
 | `universal.lua` | The default hub, made with [Cool GUI](https://github.com/Qryptic0/cool-gui) |
 
 ## Give a game its own hub
