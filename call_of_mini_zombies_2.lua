@@ -5,6 +5,9 @@
 --   Gun stats: every gun has a WeaponStatsSnapshot attribute (JSON). The gun reloads its settings when that changes,
 --     so the gun mods here change it on your side only. A change by the server is picked up as the new starting point.
 --   Shots: all of them go through ProjectileHandler.SimulateProjectile, which is where the aim help turns them.
+--   What the server refuses, tried in a live match with an RPG-7 (2026-12-22), so don't build these again:
+--     the same hit sent more than once (one bullet hurts a zombie once), an extra bullet in a shot (the whole shot is
+--     refused), shots without ammo (no damage), and a faster reload (it takes its own time). Spare ammo is endless already.
 --   Zombies: models with a ZombieId, bosses have IsBoss. You see a copy of them in workspace.ClientZombieVisuals.
 -- Against other players (VS) the gun mods and aim help pause: they are for zombies.
 
@@ -26,7 +29,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Call of Mini Zombies 2",
     subtitle     = "Gun mods, aim and zombie ESP",
-    version      = "v1.0",
+    version      = "v1.1",
     glyph        = "Z",
     theme        = "obsidian",
     configFolder = "CallOfMiniZombies2",
@@ -105,12 +108,12 @@ local function readZombies()
 end
 
 -- === GUN MODS ===
-local mods = { rateOn = false, rate = 1.5, recoil = false, spread = false, blastOn = false, blast = 2, reloadOn = false, reload = 1.5 }
+local mods = { rateOn = false, rate = 1.5, recoil = false, spread = false, blastOn = false, blast = 2 }
 local guns = {} -- settings module -> { orig = what the server gave, mine = what we wrote, key = the mods it was made with }
 local function modKey()
     if versus then return "" end
     return (mods.rateOn and "f" .. mods.rate or "") .. (mods.recoil and "r" or "") .. (mods.spread and "s" or "")
-        .. (mods.blastOn and "b" .. mods.blast or "") .. (mods.reloadOn and "l" .. mods.reload or "")
+        .. (mods.blastOn and "b" .. mods.blast or "")
 end
 local function changed(setting, orig)
     local ok, stats = pcall(function() return HttpService:JSONDecode(orig or "{}") end)
@@ -127,10 +130,6 @@ local function changed(setting, orig)
     if mods.recoil then stats.Recoil, stats.CameraRecoilingEnabled = 0, false end
     if mods.spread then stats.Spread, stats.MaxSpread, stats.IncreaseSpreadOnFire = 0, 0, false end
     if mods.blastOn then scale("ExplosionRadius", mods.blast, 100) end -- Roblox stops at 100
-    if mods.reloadOn then
-        for _, name in ipairs({ "ReloadTime", "TacticalReloadTime", "ShellClipinSpeed", "PreShotgunReloadSpeed" }) do scale(name, 1 / mods.reload) end
-        scale("ReloadAnimationSpeed", mods.reload)
-    end
     return HttpService:JSONEncode(stats)
 end
 local ATTR = "WeaponStatsSnapshot"
@@ -193,67 +192,6 @@ fire:addToggle("Fire Rate", "Shoots faster. The server may ignore shots that com
 fire:addSlider("Fire Speed", "1.5 is one and a half times as fast.", 1, 5, mods.rate, mod("rate"), { step = 0.1, suffix = "x", flag = "rate" })
 fire:addToggle("Bigger Explosions", "For rocket and grenade guns. Reaches more zombies.", false, mod("blastOn"), "blastOn")
 fire:addSlider("Explosion Size", "Most guns reach 8 to 10 studs.", 1, 8, mods.blast, mod("blast"), { step = 0.5, suffix = "x", flag = "blast" })
-local risky = tabGuns:addGroup("Risky", true)
-risky:addLabel("These are the easiest to notice. Try them on an account you can miss.")
-
--- Multi Hit: the game's functions keep the hit remote in an upvalue. Ours sends zombie hits again
-local hitRemote = ReplicatedStorage:FindFirstChild("Remotes")
-hitRemote = hitRemote and hitRemote:FindFirstChild("InflictTarget")
-local canSwap = hitRemote ~= nil and type(getgc) == "function" and type(debug.setupvalue) == "function" and type(debug.getupvalues) == "function"
-local multiOn, multi, extra, extraFrom, swappedFor = false, 2, 0, 0, nil
-local EXTRA_MAX = 40 -- extra hits per second, so a big explosion can't flood the server
-local relay = {}
-function relay:FireServer(kind, tool, part, ...)
-    hitRemote:FireServer(kind, tool, part, ...)
-    if not multiOn or versus or typeof(part) ~= "Instance" then return end
-    local model = part:FindFirstAncestorOfClass("Model")
-    if not isZombie(model) then return end
-    local rest = table.pack(...)
-    for i = 2, multi do
-        if os.clock() - extraFrom >= 1 then extra, extraFrom = 0, os.clock() end
-        if extra >= EXTRA_MAX then return end
-        extra += 1
-        task.delay((i - 1) * 0.03, function()
-            if part.Parent then hitRemote:FireServer(kind, tool, part, table.unpack(rest, 1, rest.n)) end
-        end)
-    end
-end
-local function swap(from, to)
-    local count = 0
-    for _, fn in ipairs(getgc(false)) do
-        if type(fn) == "function" and islclosure(fn) and not (isexecutorclosure and isexecutorclosure(fn)) then
-            for i, v in pairs(debug.getupvalues(fn)) do
-                if rawequal(v, from) or (from == hitRemote and v == hitRemote) then
-                    if pcall(debug.setupvalue, fn, i, to) then count += 1 end
-                end
-            end
-        end
-    end
-    return count
-end
-local function checkMulti()
-    local tool = multiOn and gunInHand()
-    if not tool or tool == swappedFor or tool:GetAttribute("GunClientReady") == false then return end
-    swappedFor = tool
-    swap(hitRemote, relay)
-end
-local function multiOff()
-    if swappedFor then swap(relay, hitRemote) end
-    swappedFor = nil
-end
-risky:addToggle("Multi Hit", "Reports each zombie hit more than once. The closest thing to more damage.", false, function(on)
-    multiOn = on and canSwap
-    if on and not canSwap then return UI:notify("Not possible here", "Your executor can't do this, or the game has changed.", "warning") end
-    if on then checkMulti() else multiOff() end
-end, "multiOn")
-risky:addSlider("Hits", "How many times each hit counts, if the server allows it.", 2, 5, multi, function(v) multi = v end, { suffix = "x", flag = "multi" })
-UI:onUnload(function()
-    multiOn = false
-    multiOff()
-end)
-risky:addToggle("Fast Reload", "If the server says no, reloading gets slower instead, up to 5 seconds. Then turn this off.", false, mod("reloadOn"), "reloadOn")
-risky:addSlider("Reload Speed", "1.5 is one and a half times as fast.", 1, 5, mods.reload, mod("reload"), { step = 0.1, suffix = "x", flag = "reloadSpeed" })
-
 local hits, lastHit = {}, nil
 local feedback = ReplicatedStorage:FindFirstChild("Remotes")
 feedback = feedback and feedback:FindFirstChild("DamageFeedback")
@@ -501,7 +439,6 @@ UI:loop(0.5, function()
     watchAll()
     checkVersus()
     applyGuns()
-    checkMulti()
     local boss
     for _, z in ipairs(zombies) do
         if z.boss and (not boss or z.hum.Health > boss.hum.Health) then boss = z end
