@@ -6,7 +6,7 @@
 -- speedMult asks FinShared.bloodMoonMul("spd") for the Blood Moon speed bonus, and nothing else asks for "spd",
 -- so that one function is where the slider goes in. Other players, bites and skills are not touched.
 
-local CoolGUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.10/library.lua"))()
+local CoolGUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.11/library.lua"))()
 local DEFAULT_HUB = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/universal.lua"
 
 local Players = game:GetService("Players")
@@ -18,7 +18,7 @@ local env = (type(getgenv) == "function" and getgenv()) or _G
 local UI = CoolGUI.new({
     title        = "Fish Evolve",
     subtitle     = "Speed and view",
-    version      = "v1.1",
+    version      = "v1.2",
     glyph        = "F",
     theme        = "obsidian",
     configFolder = "FishEvolve",
@@ -32,7 +32,7 @@ local tabSettings = UI:addTab("Settings", catMisc, { icon = "gear" })
 -- === SPEED ===
 local speedOn, percent = false, 125
 local speed = tabFish:addGroup("Speed", true)
-local speedSwitch = speed:addToggle("Change Speed", "Right-click this switch to give it a key.", false, function(on) speedOn = on end, "speedOn")
+local speedSwitch = speed:addToggle("Change Speed", "Right-click this switch to give it a key or mouse button.", false, function(on) speedOn = on end, "speedOn")
 local speedSlider = speed:addSlider("Swim Speed", "100% is normal. Start low: a big jump is easier to notice.", 50, 300, percent, function(v) percent = v end, { step = 5, suffix = "%", flag = "speed" })
 speed:addLabel("Works for every animal, also after you evolve or respawn. Walking on land stays at normal speed.")
 
@@ -63,8 +63,9 @@ end
 -- === VIEW ===
 -- Every frame the game works out a field of view that fits your animal (step Camera + 1) and then draws the sky with it
 -- (Camera + 3). This goes in between, so the sky and the hiding of far away fish follow along.
-local viewPercent, playing = 100, true
+local viewOn, viewPercent, playing = false, 150, true
 local view = tabFish:addGroup("View", true)
+view:addToggle("Change Field of View", "Right-click this switch to give it a key or mouse button.", false, function(on) viewOn = on end, "fovOn")
 view:addSlider("Field of View", "100% is normal. Higher shows more of the sea around you.", 70, 300, viewPercent, function(v) viewPercent = v end, { step = 5, suffix = "%", flag = "fov" })
 do
     local STEP = "FishEvolveView"
@@ -73,7 +74,7 @@ do
         local cam = workspace.CurrentCamera
         if not cam then return end
         if cam.FieldOfView ~= myFov then gameFov = cam.FieldOfView end -- else the game skipped a frame: don't widen it twice
-        if viewPercent == 100 or not playing then
+        if not viewOn or viewPercent == 100 or not playing then
             if myFov and cam.FieldOfView == myFov then cam.FieldOfView = gameFov end
             myFov = nil
             return

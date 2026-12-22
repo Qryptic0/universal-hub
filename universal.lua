@@ -1,6 +1,6 @@
 -- Universal Hub, the default hub: general tools that work in most games. Made with Cool GUI.
 
-local CoolGUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.10/library.lua"))()
+local CoolGUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.11/library.lua"))()
 local HUB_URL = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/hub.lua"
 
 local Players = game:GetService("Players")
@@ -16,7 +16,7 @@ local env = (type(getgenv) == "function" and getgenv()) or _G
 local UI = CoolGUI.new({
     title        = "Universal Hub",
     subtitle     = "Any game",
-    version      = "v1.5",
+    version      = "v1.6",
     glyph        = "U",
     configFolder = "UniversalHub",
     perPlace     = true, -- a speed that is fine in one game can get you kicked in another
@@ -606,7 +606,7 @@ stay:addToggle("Start Again After a Hop", "Turn on if this hub is not in your ex
 
 local servers = tabServer:addGroup("Servers", true)
 local function travel(how, opts)
-    local ok, src = pcall(function() return game:HttpGet("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.10/addons/serverhop.lua") end)
+    local ok, src = pcall(function() return game:HttpGet("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.11/addons/serverhop.lua") end)
     local fn = ok and loadstring(src)
     if not fn then return UI:notify("Could not hop", "The hop helper did not download. Try again.", "danger") end
     opts.autoExecUrl = reload and HUB_URL or nil
@@ -815,14 +815,14 @@ local function describeGame()
 end
 
 local PROMPT = [[
-Build a Roblox script hub for "{NAME}" with my Cool GUI v3.10 library.
+Build a Roblox script hub for "{NAME}" with my Cool GUI v3.11 library.
 
 ## What I want
 {WISH}
 
 ## How to build it
-- Read only this page about the library, not library.lua: https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.10/docs/AI_CHEATSHEET.md
-- Load the library with: loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.10/library.lua"))()
+- Read only this page about the library, not library.lua: https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.11/docs/AI_CHEATSHEET.md
+- Load the library with: loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.11/library.lua"))()
 - Use a configFolder of its own named after the game, theme "obsidian", and tabs under Main, World and Misc.
 - Give every control a flag. Add tabSettings:addSettingsPreset() and end with UI:applyAutoLoad().
 - Use UI:loop(), UI:track() and UI:onUnload(), so that turning something off or closing the hub puts everything back.
