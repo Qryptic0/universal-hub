@@ -18,7 +18,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Universal Hub",
     subtitle     = "Any game",
-    version      = "v1.13",
+    version      = "v1.14",
     glyph        = "U",
     configFolder = "UniversalHub",
     perPlace     = true, -- a speed that is fine in one game can get you kicked in another
@@ -770,6 +770,7 @@ tabServer:addGroup("This Server", true):addCopyRow("Copy Server ID", "Lets a fri
 -- other players notice. No packets are changed.
 local stayOn, offsetOn, lagOn, ghostOn, bringBack = false, false, false, true, true
 local offX, offY, offZ, lagTime = 0, 10, 0, 0.5
+local offTurns, offGround, offLook = false, true, nil -- offLook: which way is ahead, taken when Offset goes on
 local stayAt, lagAt, lagFrom, netRoot = nil, nil, 0, nil
 
 local function whoMoves(root) -- true when your PC decides where you are, else false and the reason
@@ -788,6 +789,28 @@ local function comeBack()
     end
     away.at, away.real, away.root = nil, nil, nil
 end
+local floorRays = RaycastParams.new()
+floorRays.FilterType, floorRays.RespectCanCollide = Enum.RaycastFilterType.Exclude, true
+local function floorUnder(pos) -- height of the ground there, from about your own height down
+    local hit = workspace:Raycast(pos + Vector3.new(0, 3, 0), Vector3.new(0, -60, 0), floorRays)
+    return hit and hit.Position.Y
+end
+local function moveAside(spot)
+    local look = Vector3.new(spot.LookVector.X, 0, spot.LookVector.Z)
+    look = look.Magnitude > 0.01 and look.Unit or offLook or Vector3.new(0, 0, -1)
+    if offTurns then offLook = look else offLook = offLook or look end
+    local right = Vector3.new(-offLook.Z, 0, offLook.X)
+    local aside = right * offX + offLook * offZ
+    local up = offY
+    if offGround and aside.Magnitude > 0.5 then -- as high above the ground there as you are above yours
+        local people = {}
+        for _, plr in ipairs(Players:GetPlayers()) do table.insert(people, plr.Character) end
+        floorRays.FilterDescendantsInstances = people
+        local here, there = floorUnder(spot.Position), floorUnder(spot.Position + aside)
+        if here and there then up += there - here end
+    end
+    return spot + aside + Vector3.new(0, up, 0)
+end
 local function serverSpot(real) -- where the server should think you are
     local spot = real
     if stayOn then
@@ -797,7 +820,7 @@ local function serverSpot(real) -- where the server should think you are
         if not lagAt or os.clock() - lagFrom >= lagTime then lagAt, lagFrom = real, os.clock() end
         spot = lagAt
     end
-    if offsetOn then spot = spot * CFrame.new(offX, offY, -offZ) end
+    if offsetOn then spot = moveAside(spot) end
     local floor = workspace.FallenPartsDestroyHeight + 20 -- the server deletes characters that are too low
     if spot.Position.Y < floor and real.Position.Y > floor then spot += Vector3.yAxis * (floor - spot.Position.Y) end
     return spot
@@ -866,12 +889,16 @@ netStay:addToggle("Bring Me Back", "Puts you back there when you switch it off. 
 
 local netOffset = tabNet:addGroup("Offset", true)
 netOffset:addToggle("Offset", "Others see you next to where you really are.", false, function(on)
-    offsetOn = on
+    offsetOn, offLook = on, nil
     if on then canStart() end
 end, "netOffset")
 netOffset:addSlider("Up", "Below 0 is down.", -100, 100, offY, function(v) offY = v end, { suffix = " studs", flag = "netUp" })
 netOffset:addSlider("Right", "Below 0 is left.", -100, 100, offX, function(v) offX = v end, { suffix = " studs", flag = "netRight" })
 netOffset:addSlider("Ahead", "Below 0 is behind you.", -100, 100, offZ, function(v) offZ = v end, { suffix = " studs", flag = "netAhead" })
+netOffset:addToggle("Turn With Me", "Off: right and ahead stay the way you faced when you switched Offset on, so you don't swing around when you turn.", false, function(on)
+    offTurns, offLook = on, nil
+end, "netTurn")
+netOffset:addToggle("Follow the Ground", "Goes up and down with the ground at that spot. Set Up to 0 to stand on it.", true, function(on) offGround = on end, "netGround")
 
 local netLag = tabNet:addGroup("Fake Lag", true)
 netLag:addToggle("Fake Lag", "Others see you move in jumps. Does nothing while you stay behind.", false, function(on)
