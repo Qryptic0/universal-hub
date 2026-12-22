@@ -8,6 +8,7 @@
 --   What the server refuses, tried in a live match with an RPG-7 (2026-12-22), so don't build these again:
 --     the same hit sent more than once (one bullet hurts a zombie once), an extra bullet in a shot (the whole shot is
 --     refused), shots without ammo (no damage), and a faster reload (it takes its own time). Spare ammo is endless already.
+--     An explosion of 80 studs instead of 10 hurt a zombie 12 studs away, but none of the 15 at 21 to 56 studs.
 --   Zombies: models with a ZombieId, bosses have IsBoss. You see a copy of them in workspace.ClientZombieVisuals.
 -- Against other players (VS) the gun mods and aim help pause: they are for zombies.
 
@@ -29,7 +30,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Call of Mini Zombies 2",
     subtitle     = "Gun mods, aim and zombie ESP",
-    version      = "v1.1",
+    version      = "v1.2",
     glyph        = "Z",
     theme        = "obsidian",
     configFolder = "CallOfMiniZombies2",
@@ -190,8 +191,8 @@ fire:addToggle("No Recoil", "Your view stays still when you shoot.", false, mod(
 fire:addToggle("No Spread", "Every bullet goes where you aim.", false, mod("spread"), "noSpread")
 fire:addToggle("Fire Rate", "Shoots faster. The server may ignore shots that come too fast.", false, mod("rateOn"), "rateOn")
 fire:addSlider("Fire Speed", "1.5 is one and a half times as fast.", 1, 5, mods.rate, mod("rate"), { step = 0.1, suffix = "x", flag = "rate" })
-fire:addToggle("Bigger Explosions", "For rocket and grenade guns. Reaches more zombies.", false, mod("blastOn"), "blastOn")
-fire:addSlider("Explosion Size", "Most guns reach 8 to 10 studs.", 1, 8, mods.blast, mod("blast"), { step = 0.5, suffix = "x", flag = "blast" })
+fire:addToggle("Bigger Explosions", "For rocket and grenade guns. A small gain at most.", false, mod("blastOn"), "blastOn")
+fire:addSlider("Explosion Size", "More than 2x does nothing: the server skips zombies that far away.", 1, 2, mods.blast, mod("blast"), { step = 0.1, suffix = "x", flag = "blast" })
 local hits, lastHit = {}, nil
 local feedback = ReplicatedStorage:FindFirstChild("Remotes")
 feedback = feedback and feedback:FindFirstChild("DamageFeedback")
