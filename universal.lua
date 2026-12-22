@@ -18,7 +18,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Universal Hub",
     subtitle     = "Any game",
-    version      = "v1.12",
+    version      = "v1.13",
     glyph        = "U",
     configFolder = "UniversalHub",
     perPlace     = true, -- a speed that is fine in one game can get you kicked in another
@@ -1370,7 +1370,7 @@ do
     end
 
     local function secondsOf(rec) return math.max((rec.to or os.clock()) - rec.from, 1) end
-    local function isOften(entry, seconds) return entry.count >= 10 and entry.count / seconds >= 1 end
+    local function isOften(entry, seconds) return entry.count >= 8 and entry.count / seconds >= 0.8 end -- once a second, with some room
     local function times(n) return n == 1 and "1 time" or n .. " times" end
 
     function describeRecordings()
