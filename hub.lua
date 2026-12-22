@@ -15,6 +15,8 @@ local GAMES = {
     [10775510971] = { name = "Fish Evolve", url = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/fish_evolve.lua",
         has = { "fovOn" } },
     [10768172922] = { name = "RoWorld [World PvP]", url = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/roworld.lua" },
+    [66654135] = { name = "Murder Mystery 2", url = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/murder_mystery_2.lua",
+        has = { "speedOn", "fly", "noclip", "esp" } },
     [703124385] = { name = "Tower of Hell", url = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/tower_of_hell.lua",
         has = { "speedOn", "airJump", "fly", "noclip" } },
 }
