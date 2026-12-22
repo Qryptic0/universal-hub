@@ -18,7 +18,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Universal Hub",
     subtitle     = "Any game",
-    version      = "v1.9",
+    version      = "v1.10",
     glyph        = "U",
     configFolder = "UniversalHub",
     perPlace     = true, -- a speed that is fine in one game can get you kicked in another
@@ -86,7 +86,7 @@ local tabSettings = UI:addTab("Settings", catMisc, { icon = "gear" })
 local walk = tabMove:addGroup("Speed and Jump", true)
 local speedOn, speed, jumpOn, jump, airJump = false, 32, false, 100, false
 local speedKeep, jumpKeep = override(), override()
-walk:addToggle("Walk Speed", "Keeps your speed at the number below.", false, function(on)
+switches.speedOn = walk:addToggle("Walk Speed", "Keeps your speed at the number below.", false, function(on)
     speedOn = on
     if not on then speedKeep.restore() end
 end, "speedOn")
@@ -96,7 +96,7 @@ walk:addToggle("Jump Power", "Keeps your jump at the number below.", false, func
     if not on then jumpKeep.restore() end
 end, "jumpOn")
 walk:addSlider("Power", "Most games start at 50.", 50, 500, jump, function(v) jump = v end, { flag = "jump" })
-walk:addToggle("Jump in the Air", "Jump again as often as you like.", false, function(on) airJump = on end, "airJump")
+switches.airJump = walk:addToggle("Jump in the Air", "Jump again as often as you like.", false, function(on) airJump = on end, "airJump")
 
 UI:track(RunService.Heartbeat:Connect(function()
     if not (speedOn or jumpOn) then return end
@@ -153,7 +153,7 @@ local function flyDirection(facing, hum)
     local dir = look * ahead + right * side + Vector3.yAxis * up
     return dir.Magnitude > 1 and dir.Unit or dir
 end
-air:addToggle("Fly", "WASD to steer, Space or E up, Ctrl or Q down.", false, function(on)
+switches.fly = air:addToggle("Fly", "WASD to steer, Space or E up, Ctrl or Q down.", false, function(on)
     flyOn = on
     if not on then stopFlying() end
 end, "fly")
