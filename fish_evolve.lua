@@ -17,8 +17,8 @@ local env = (type(getgenv) == "function" and getgenv()) or _G
 
 local UI = CoolGUI.new({
     title        = "Fish Evolve",
-    subtitle     = "Speed, view and food",
-    version      = "v1.6",
+    subtitle     = "Speed, food, radar and evolving",
+    version      = "v1.7",
     glyph        = "F",
     theme        = "obsidian",
     configFolder = "FishEvolve",
@@ -27,6 +27,8 @@ local UI = CoolGUI.new({
 local catMain, catMisc = UI:addCategory("Main"), UI:addCategory("Misc")
 local tabFish = UI:addTab("Fish", catMain, { icon = "bolt" })
 local tabFood = UI:addTab("Food", catMain, { icon = "target" })
+local tabRadar = UI:addTab("Radar", catMain, { icon = "shield" })
+local tabEvolve = UI:addTab("Evolve", catMain, { icon = "star" })
 local tabTools = UI:addTab("Tools", catMisc, { icon = "server" })
 local tabSettings = UI:addTab("Settings", catMisc, { icon = "gear" })
 
@@ -161,10 +163,117 @@ UI:loop(0.5, function(dt)
     end
 end)
 
+-- === NAMES ===
+-- The game's own name for an animal, in the player's language
+local Lang
+pcall(function() Lang = require(ReplicatedStorage:FindFirstChild("FinLang")) end)
+local niceNames = {}
+local function animalName(id)
+    if niceNames[id] then return niceNames[id] end
+    local animal, name = Shared and Shared.Animals[id], nil
+    if animal and type(animal.name) == "string" and Lang and type(Lang.t) == "function" then
+        local ok, text = pcall(Lang.t, animal.name)
+        name = ok and type(text) == "string" and text ~= "" and text or nil
+    end
+    name = name or (id:sub(1, 1):upper() .. id:sub(2))
+    niceNames[id] = name
+    return name
+end
+
+-- === DANGER RADAR ===
+-- The game sends every animal with its tier. This points at the ones above yours. Animals that are hiding stay hidden.
+do
+    local radarOn, warnOn, reach, count = true, true, 250, 5
+    local radar = tabRadar:addGroup("Danger Radar", true)
+    radar:addToggle("Show Bigger Animals", "Arrows at the edge of the screen, with their tier and distance.", true, function(on) radarOn = on end, "radarOn")
+    radar:addToggle("Close Warning", "Tells you at the top of the screen when one gets near.", true, function(on) warnOn = on end, "radarWarn")
+    radar:addSlider("Radar Range", "How far away they may be.", 50, 600, reach, function(v) reach = v end, { step = 10, suffix = " studs", flag = "radarRange" })
+    radar:addSlider("Arrows", "How many to show at once, closest first.", 1, 10, count, function(v) count = v end, { step = 1, flag = "radarCount" })
+    radar:addLabel("Animals of your own tier or lower can still bite, but they are not shown. Neither are hidden ones.")
+
+    local layer = Instance.new("Frame")
+    layer.Name, layer.Size, layer.BackgroundTransparency, layer.ZIndex = "DangerRadar", UDim2.fromScale(1, 1), 1, 0
+    layer.Parent = UI.ScreenGui
+    local function label(parent, size, props)
+        local l = Instance.new("TextLabel")
+        l.AnchorPoint, l.Size, l.BackgroundTransparency, l.ZIndex = Vector2.new(0.5, 0.5), size, 1, 0
+        l.Font, l.TextStrokeTransparency = Enum.Font.BuilderSansBold, 0.4
+        for k, v in pairs(props) do l[k] = v end
+        l.Parent = parent
+        return l
+    end
+    local RED, ORANGE = Color3.fromRGB(255, 92, 92), Color3.fromRGB(255, 176, 84)
+    local arrows = {}
+    local function arrow(i)
+        if not arrows[i] then
+            local holder = Instance.new("Frame")
+            holder.AnchorPoint, holder.Size, holder.BackgroundTransparency, holder.ZIndex = Vector2.new(0.5, 0.5), UDim2.fromOffset(30, 30), 1, 0
+            holder.Parent = layer
+            arrows[i] = {
+                frame = holder,
+                tip = label(holder, UDim2.fromOffset(30, 30), { Position = UDim2.fromScale(0.5, 0.5), Text = "▲", TextSize = 24 }),
+                text = label(holder, UDim2.fromOffset(160, 16), { Position = UDim2.new(0.5, 0, 1, 6), TextSize = 14 }),
+            }
+        end
+        return arrows[i]
+    end
+    local banner = label(layer, UDim2.fromOffset(420, 26), { Name = "Warning", Position = UDim2.new(0.5, 0, 0, 84), TextSize = 20, TextColor3 = RED, Visible = false })
+
+    local me, copy, list, state
+    UI:loop(0.2, function()
+        local ok, a, b, c, d = false, nil, nil, nil, nil
+        if speedMult and Shared and (radarOn or warnOn) then ok, a, b, c, d = pcall(readFish) end
+        if ok and a and b then me, copy, list, state = a, b, c, d else me, copy, list, state = nil, nil, nil, nil end
+    end)
+    local function scan()
+        local out, mine = {}, tonumber(state and state.tier) or (Shared.Animals[me.animal] or {}).tier or 1
+        for _, other in pairs(list) do
+            local id = other ~= copy and type(other) == "table" and (other.real or other.animal)
+            local animal = id and Shared.Animals[id]
+            if animal and (animal.tier or 0) > mine and type(other.tx) == "number" and bit32.band(other.flags or 0, 1 + 16) == 0 then -- 1 hidden, 16 ghost
+                local dist = math.sqrt((other.tx - me.x) ^ 2 + (other.ty - me.y) ^ 2)
+                if dist <= reach then table.insert(out, { id = id, tier = animal.tier, x = other.tx, y = other.ty, dist = dist, near = dist < 55 + 8 * (animal.size or 1) }) end
+            end
+        end
+        table.sort(out, function(x, y) return x.dist < y.dist end)
+        return out
+    end
+    UI:track(RunService.RenderStepped:Connect(function()
+        local cam, shown, closest = workspace.CurrentCamera, 0, nil
+        if me and cam then
+            local ok, found = pcall(scan)
+            found = ok and found or {}
+            closest = found[1]
+            if radarOn then
+                local size = layer.AbsoluteSize
+                local from = cam:WorldToScreenPoint(Vector3.new(me.x, me.y, 0))
+                for i = 1, math.min(count, #found) do
+                    local d = found[i]
+                    local at = cam:WorldToScreenPoint(Vector3.new(d.x, d.y, 0))
+                    local sx, sy = math.clamp(at.X, 50, size.X - 50), math.clamp(at.Y, 50, size.Y - 50)
+                    local inView = sx == at.X and sy == at.Y
+                    shown += 1
+                    local a = arrow(shown)
+                    a.frame.Position, a.frame.Visible = UDim2.fromOffset(sx, inView and math.max(sy - 40, 30) or sy), true
+                    a.tip.Rotation = inView and 180 or math.deg(math.atan2(at.Y - from.Y, at.X - from.X)) + 90 -- above it and pointing down, or at the edge
+                    a.tip.TextColor3, a.text.TextColor3 = d.near and RED or ORANGE, d.near and RED or ORANGE
+                    a.text.Position = inView and UDim2.new(0.5, 0, 0, -6) or UDim2.new(0.5, 0, 1, 6)
+                    a.text.Text = ("%s %d · %d"):format(animalName(d.id), d.tier, d.dist)
+                end
+            end
+        end
+        for i = shown + 1, #arrows do arrows[i].frame.Visible = false end
+        banner.Visible = warnOn and closest ~= nil and closest.near
+        if banner.Visible then banner.Text = ("%s is close! Tier %d"):format(animalName(closest.id), closest.tier) end
+    end))
+    UI:onUnload(function() layer:Destroy() end)
+end
+
 -- === FOOD ===
 -- FinFood keeps every piece of food near you in one table, and FinShared knows what each is worth. The server gives the XP when
 -- your mouth touches food, so all this can do is swim there. It steers with the game's own gamepad input: the "Joy" (a direction)
 -- and "PadOn" attributes on the FinHUD screen, which FinClient reads instead of the mouse.
+local finGame, foodWorth -- the game's own table of functions; and what the food around you is worth to an animal
 do
     local autoEat, careful, marks, range, markCount = false, true, true, 200, 5
     local auto = tabFood:addGroup("Eating", true)
@@ -187,6 +296,7 @@ do
         if not (Shared and getUpvalues and env.getgc) then return nil end
         for _, value in ipairs(env.getgc(true)) do
             if type(value) == "table" and type(rawget(value, "foodPos")) == "function" and rawget(value, "foodN") then
+                finGame = value
                 for _, list in pairs(getUpvalues(value.foodPos)) do if type(list) == "table" then return list end end
             end
         end
@@ -250,8 +360,23 @@ do
         end
         return out
     end
-    local function biggerNear(me, list, copy)
-        local out, mine = {}, Shared.Animals[me.animal].tier or 1
+    function foodWorth(me, id)
+        local animal, now, worth, total = Shared.Animals[id], workspace:GetServerTimeNow(), {}, 0
+        if not (foods and animal) then return 0 end
+        for _, f in pairs(foods) do
+            if worth[f.t] == nil then
+                local info = Shared.Food[f.t]
+                worth[f.t] = info and info.xp and Shared.canEat(id, f.t) and info.xp * ((animal.foodBonus or {})[f.t] or 1) * (animal.xpMult or 1) or 0
+            end
+            if worth[f.t] > 0 then
+                local x, y = foodAt(f, now)
+                if x and (x - me.x) ^ 2 + (y - me.y) ^ 2 < 300 ^ 2 and (y < -0.5 or animal.fly) then total += worth[f.t] end
+            end
+        end
+        return total
+    end
+    local function biggerNear(me, list, copy, state)
+        local out, mine = {}, tonumber(state and state.tier) or Shared.Animals[me.animal].tier or 1
         for _, other in pairs(list) do
             local animal = other ~= copy and type(other) == "table" and Shared.Animals[other.real or other.animal]
             if animal and (animal.tier or 0) > mine and other.tx then
@@ -390,7 +515,7 @@ do
             return grid.setMany({ best = "-", rate = "-", next = "-" })
         end
         fish = me
-        local dangers = careful and biggerNear(me, list, copy) or {}
+        local dangers = careful and biggerNear(me, list, copy, state) or {}
         best = (autoEat or marks or UI.Root.Visible) and rank(me, dangers) or {}
         local target = best[1]
         if goal and goal.food then -- don't keep changing between two that are about as good
@@ -430,6 +555,96 @@ do
             told = true
             warn("[Fish Evolve] Food: " .. tostring(problem))
             UI:notify("Food finder stopped", "The game has changed, so this hub needs an update.", "danger", 10)
+        end
+    end)
+end
+
+-- === EVOLVE HELPER ===
+-- state.evolve is the list on the game's own evolution menu, state.locked what you haven't discovered yet, and
+-- state.evolveOk[id] is false for what can't live where you are now
+do
+    local tellMe, autoEvolve = true, false
+    local group = tabEvolve:addGroup("Evolve Helper", true)
+    local grid = group:addStatGrid({
+        { id = "now", label = "Now", value = "-" },
+        { id = "left", label = "Next Tier", value = "-" },
+        { id = "best", label = "Best Choice", value = "-" },
+    }, 3)
+    local choices = group:addLabel("Your choices show up here when you can evolve.")
+    local button = group:addButton("Evolve", "Picks the best choice, the same as clicking it in the game's menu.", "Evolve", nil)
+    local settings = tabEvolve:addGroup("Options", true)
+    settings:addToggle("Tell Me", "A message when you can evolve, with the best choice.", true, function(on) tellMe = on end, "evolveTell")
+    settings:addToggle("Evolve For Me", "Takes the best choice after 2 seconds.", false, function(on) autoEvolve = on end, "evolveAuto")
+    settings:addLabel("Best means the most XP from the food around you right now, counting each animal's bonuses. It doesn't know how well an animal fights.")
+
+    local ranked, since, lastTry, tries, triedTier, toldFor = {}, nil, 0, 0, nil, nil
+    local function special(id) -- these open a menu of their own
+        return (Shared.isT11B and Shared.isT11B(id)) or (Shared.mosaLine and Shared.mosaLine(id)) or false
+    end
+    local function evolve()
+        local pick = ranked[1]
+        if not pick then return UI:notify("Not yet", "You can't evolve right now.", "info") end
+        if not pick.ok then return UI:notify("Not here", "None of your choices can live here. Swim to another area first.", "warning", 6) end
+        if special(pick.id) then return UI:notify("Choose it in the game", animalName(pick.id) .. " has a menu of its own.", "info", 6) end
+        local remote = finGame and rawget(finGame, "Evolve")
+        if remote then remote:FireServer(pick.id) end
+    end
+    UI:track(button.Activated:Connect(evolve))
+    UI:loop(0.5, function()
+        local ok, me, copy, _, state
+        if speedMult and Shared then ok, me, copy, _, state = pcall(readFish) end
+        if not (ok and me and copy and state and Shared.Animals[me.animal]) then
+            ranked, since, toldFor = {}, nil, nil
+            return grid.setMany({ now = "-", left = "-", best = "-" })
+        end
+        local xp, need, open = tonumber(state.xp) or 0, tonumber(state.nextXP), {}
+        for _, id in ipairs(type(state.evolve) == "table" and state.evolve or {}) do
+            if Shared.Animals[id] and not (state.locked and state.locked[id]) then
+                table.insert(open, { id = id, ok = not (state.evolveOk and state.evolveOk[id] == false), worth = foodWorth and foodWorth(me, id) or 0 })
+            end
+        end
+        table.sort(open, function(a, b)
+            if a.ok ~= b.ok then return a.ok end
+            if a.worth ~= b.worth then return a.worth > b.worth end
+            return a.id < b.id
+        end)
+        ranked = open
+        local tier = tonumber(state.tier) or Shared.Animals[me.animal].tier
+        local text
+        if #open == 0 then
+            since = nil
+            text = need and "Your choices show up here when you can evolve." or "This is the highest tier for this animal."
+        else
+            local base, lines = foodWorth and foodWorth(me, me.animal) or 0, {}
+            for i, it in ipairs(open) do
+                local note = not it.ok and "can't live here, swim to another area" or nil
+                if not note then
+                    local change = base > 0 and math.floor((it.worth / base - 1) * 100 + 0.5) or nil
+                    note = change and (change == 0 and "the same XP from this food" or ("%+d%% XP from this food"):format(change)) or "no food near to compare"
+                end
+                table.insert(lines, ("%d. %s: %s"):format(i, animalName(it.id), note))
+            end
+            text = table.concat(lines, "\n")
+        end
+        if choices.Text ~= text then choices.Text = text end
+        grid.setMany({
+            now = animalName(me.animal) .. " " .. tostring(tier),
+            left = need and (xp >= need and "Ready!" or tostring(math.ceil(need - xp)) .. " XP") or "Highest",
+            best = open[1] and open[1].ok and animalName(open[1].id) or "-",
+        })
+        if #open == 0 or not open[1].ok then return end
+        local clock = os.clock()
+        since = since or clock
+        local key = me.animal .. tier
+        if triedTier ~= key then triedTier, tries = key, 0 end
+        if autoEvolve then
+            if clock - since >= 2 and clock - lastTry >= 4 and tries < 3 and not special(open[1].id) then
+                lastTry, tries = clock, tries + 1
+                evolve()
+            end
+        elseif tellMe and toldFor ~= key and clock - since >= 1 then
+            toldFor = key
+            UI:notify("You can evolve", "Best here: " .. animalName(open[1].id) .. ".", "success", 8, { actionText = "Evolve", onAction = evolve })
         end
     end)
 end
