@@ -17,8 +17,8 @@ local env = (type(getgenv) == "function" and getgenv()) or _G
 
 local UI = CoolGUI.new({
     title        = "Fish Evolve",
-    subtitle     = "Speed, food, radar and evolving",
-    version      = "v1.7",
+    subtitle     = "Speed, food, combat and evolving",
+    version      = "v1.8",
     glyph        = "F",
     theme        = "obsidian",
     configFolder = "FishEvolve",
@@ -27,6 +27,7 @@ local UI = CoolGUI.new({
 local catMain, catMisc = UI:addCategory("Main"), UI:addCategory("Misc")
 local tabFish = UI:addTab("Fish", catMain, { icon = "bolt" })
 local tabFood = UI:addTab("Food", catMain, { icon = "target" })
+local tabCombat = UI:addTab("Combat", catMain, { icon = "swords" })
 local tabRadar = UI:addTab("Radar", catMain, { icon = "shield" })
 local tabEvolve = UI:addTab("Evolve", catMain, { icon = "star" })
 local tabTools = UI:addTab("Tools", catMisc, { icon = "server" })
@@ -274,6 +275,7 @@ end
 -- your mouth touches food, so all this can do is swim there. It steers with the game's own gamepad input: the "Joy" (a direction)
 -- and "PadOn" attributes on the FinHUD screen, which FinClient reads instead of the mouse.
 local finGame, foodWorth -- the game's own table of functions; and what the food around you is worth to an animal
+local swim = {} -- the ways of swimming that eating and fighting share
 do
     local autoEat, careful, marks, range, markCount = false, true, true, 200, 5
     local auto = tabFood:addGroup("Eating", true)
@@ -398,13 +400,17 @@ do
     end
     local fish
     UI:track(RunService.Heartbeat:Connect(function()
-        if not (autoEat and goal and fish) then return letGo() end
-        local x, y = goal.x, goal.y
-        if goal.food then
+        local x, y, self = nil, nil, nil
+        if swim.fight then x, y, self = swim.fight() end
+        if not x then
+            if not (autoEat and goal and fish) then return letGo() end
+            x, y, self = goal.x, goal.y, fish
+        end
+        if self == fish and goal and goal.food and x == goal.x and y == goal.y then
             local ok, fx, fy = pcall(foodAt, goal.food, workspace:GetServerTimeNow())
             if ok and fx then x, y = fx, fy end
         end
-        local dx, dy = x - fish.x, y - fish.y
+        local dx, dy = x - self.x, y - self.y
         local dist = math.sqrt(dx * dx + dy * dy)
         if dist < 0.05 then return end
         if not steering then
@@ -464,6 +470,7 @@ do
     end))
     UI:onUnload(function() layer:Destroy() end)
 
+    swim.clearPath = clearPath
     -- Five times a second: what is the best food, and is there something more urgent than eating?
     local NAMES = { bigplankton = "Big Plankton", babyjelly = "Baby Jelly", glowjelly = "Glow Jelly", glowplankton = "Glow Plankton", iceplankton = "Ice Plankton", reefplankton = "Reef Plankton", swampplankton = "Swamp Plankton", pinkalgae = "Pink Algae", yellowalgae = "Yellow Algae", fisheggs = "Fish Eggs", cavemush = "Cave Mushroom", deepfish = "Abyss Fish", damfood = "Dam Food", icefood = "Ice", seedpod = "Seed Pod" }
     local surfacing, tried, closest, closestAt, samples, told = false, nil, nil, 0, {}, false
@@ -496,6 +503,7 @@ do
         surfacing = false
         return me.y > -1 and left < most * 0.6 and { x = me.x, y = -15 } or nil
     end
+    swim.forAir, swim.awayFrom = forAir, awayFrom
     local function short(n) return n >= 10000 and ("%.1fk"):format(n / 1000) or ("%d"):format(n) end
     local function experience(state)
         local xp, now = state and tonumber(state.xp), os.clock()
@@ -524,7 +532,7 @@ do
         goal = forAir(me, state) or awayFrom(me, dangers) or target
         -- Not getting any closer? Then something is in the way: leave this one for a while
         local clock = os.clock()
-        if not (autoEat and goal and goal.food) then
+        if not (autoEat and goal and goal.food) or (swim.fight and swim.fight()) then -- no progress is fine while fighting
             tried = nil
         elseif tried ~= goal.id or goal.dist < closest - 1 then
             tried, closest, closestAt = goal.id, goal.dist, clock
@@ -556,6 +564,206 @@ do
             warn("[Fish Evolve] Food: " .. tostring(problem))
             UI:notify("Food finder stopped", "The game has changed, so this hub needs an update.", "danger", 10)
         end
+    end)
+end
+
+-- === COMBAT ===
+-- A bite lands when your mouth touches somebody, and the server decides the damage. So this only shows who would win, and steers.
+-- The numbers come from the same sum the game uses to predict a bite.
+do
+    local hunting, onlyWins, who, reach = false, true, "Everyone", 150
+    local info, escape, escapeAt = true, false, 35
+    local hunt = tabCombat:addGroup("Hunt", true)
+    local grid = hunt:addStatGrid({
+        { id = "target", label = "Target", value = "-" },
+        { id = "you", label = "Your Bites", value = "-" },
+        { id = "them", label = "Their Bites", value = "-" },
+    }, 3)
+    hunt:addToggle("Hunt", "Swims mouth first at the best target. Your mouse doesn't steer meanwhile.", false, function(on) hunting = on end)
+    hunt:addToggle("Only Fights I Win", "Skips anyone who needs fewer bites than you do.", true, function(on) onlyWins = on end, "huntWins")
+    hunt:addDropdown("Go After", nil, { "Everyone", "Players", "Not players" }, 1, function(v) who = v end, "huntWho")
+    hunt:addSlider("Hunt Range", "How far away a target may be.", 40, 400, reach, function(v) reach = v end, { step = 10, suffix = " studs", flag = "huntRange" })
+    hunt:addLabel("Boosting stays up to you. With Auto Eat on as well, it eats while there is nobody to hunt. Friends in your group are left alone.")
+    local safe = tabCombat:addGroup("Escape", true)
+    safe:addToggle("Escape When Hurt", "Swims away from whoever can bite you, and stops hunting until you have healed.", false, function(on) escape = on end, "escape")
+    safe:addSlider("Escape Below", "Your health when it starts.", 10, 80, escapeAt, function(v) escapeAt = v end, { step = 5, suffix = "%", flag = "escapeAt" })
+    local show = tabCombat:addGroup("Fight Info", true)
+    show:addToggle("Show Fight Info", "Under animals near you: bites you need, and bites they need.", true, function(on) info = on end, "fightInfo")
+    show:addLabel("Green: you win. Orange: close. Red: you lose. It counts health, damage and armor, not poison, grabs or other abilities.")
+
+    -- How much of its full health one bite takes
+    local function bite(from, to, inflated)
+        local armor = math.min((to.armor or 0) + (inflated and (to.inflateArmor or 0.4) or 0), 0.8)
+        return (from.dmg or 0) * (from.biteMul or 1) * (1 - armor * (1 - (from.ap or 0))) / math.max(to.hp or 1, 1)
+    end
+    local function bites(health, each) return each > 0 and math.max(1, math.ceil(health / each - 0.001)) or 99 end
+    local group, players -- the game's list of friends in your group, and which animals are players
+    local function findGroup()
+        for _, value in ipairs(env.getgc(true)) do
+            if type(value) == "table" and type(rawget(value, "allyU")) == "table" and type(rawget(value, "who")) == "function" then
+                group = value
+                for _, list in pairs(getUpvalues(value.who)) do
+                    if type(list) == "table" then
+                        local _, first = next(list)
+                        if type(first) == "number" then players = list end
+                    end
+                end
+                return
+            end
+        end
+    end
+
+    local me, near, target, hurt = nil, {}, nil, false
+    local left, bestDist, bestAt = {}, nil, 0 -- targets that got away, and until when to leave them alone
+    local function look(fish, copy, list, state)
+        local mine, out = Shared.Animals[fish.animal], {}
+        local health = state and tonumber(state.hp) and tonumber(state.maxhp) and state.hp / math.max(state.maxhp, 1) or copy.hp or 1
+        for id, other in pairs(list) do
+            local kind = other ~= copy and type(other) == "table" and (other.real or other.animal)
+            local animal = kind and Shared.Animals[kind]
+            if animal and type(other.tx) == "number" and bit32.band(other.flags or 0, 1 + 16) == 0 and not Shared.immune(fish.animal, kind, fish.school, other.school) then
+                local user = players and players[id]
+                local friend = other.ally or (group and ((group.ally and group.ally[id]) or (user and group.allyU[user])))
+                local dist = math.sqrt((other.tx - fish.x) ^ 2 + (other.ty - fish.y) ^ 2)
+                if not friend and dist < 400 then
+                    local you = bites(other.hp or 1, bite(mine, animal, bit32.band(other.flags or 0, 8) ~= 0))
+                    local them = bites(health, bite(animal, mine, state and state.inflated))
+                    table.insert(out, { id = id, rec = other, kind = kind, tier = animal.tier or 1, player = user ~= nil, dist = dist, you = you, them = them, wins = you < them, fly = animal.fly })
+                end
+            end
+        end
+        table.sort(out, function(a, b) return a.dist < b.dist end)
+        return out, health
+    end
+    local function allowed(it, fish)
+        if it.dist > reach or (left[it.id] or 0) > os.clock() or (onlyWins and not it.wins) then return false end
+        if (who == "Players" and not it.player) or (who == "Not players" and it.player) then return false end
+        local x, y = it.rec.tx, it.rec.ty
+        return (y < 0 or Shared.Animals[fish.animal].fly) and Shared.homeOk(fish.animal, Shared.biomeAt(x, y)) and true or false
+    end
+    local function choose(fish)
+        local best, score, checked = nil, 0, 0
+        for _, it in ipairs(near) do
+            if allowed(it, fish) then
+                local s = (it.tier + 2) / (it.you + 1) / (it.dist + 25)
+                if target and target.id == it.id then s *= 1.6 end -- don't keep changing
+                if s > score and checked < 15 then
+                    checked += 1
+                    if it.dist < 20 or swim.clearPath(fish, it.rec.tx, it.rec.ty) then best, score = it, s end
+                end
+            end
+        end
+        return best
+    end
+
+    local goal
+    local function reset() me, near, target, goal, hurt = nil, {}, nil, nil, false end
+    local function plan()
+        local fish, copy, list, state = readFish()
+        if not (fish and copy and Shared.Animals[fish.animal]) or (state and state.ghost) then
+            reset()
+            return grid.setMany({ target = "-", you = "-", them = "-" })
+        end
+        me = fish
+        local health
+        near, health = look(fish, copy, list, state)
+        if health * 100 < escapeAt then hurt = true elseif health * 100 >= math.min(escapeAt + 35, 95) then hurt = false end
+
+        local clock, before = os.clock(), target
+        target = hunting and not (escape and hurt) and choose(fish) or nil
+        if target then
+            if not before or before.id ~= target.id or target.dist < bestDist - 2 or target.dist < 15 then
+                bestDist, bestAt = target.dist, clock
+            elseif clock - bestAt > 5 then -- too fast, or something is in the way
+                left[target.id], target = clock + 10, nil
+            end
+        end
+        for id, untilT in pairs(left) do if untilT < clock then left[id] = nil end end
+
+        goal = nil
+        if target or (escape and hurt) then
+            local away
+            if escape and hurt then
+                local dangers = {}
+                for _, it in ipairs(near) do if it.dist < 110 then table.insert(dangers, { x = it.rec.tx, y = it.rec.ty, reach = 110 }) end end
+                away = swim.awayFrom(fish, dangers)
+            end
+            if away or target then goal = swim.forAir(fish, state) or away or { target = target } end
+        end
+        local first = target or near[1]
+        grid.setMany({
+            target = target and animalName(target.kind) .. " " .. target.tier or goal and "Escaping" or "-",
+            you = first and tostring(first.you) or "-", them = first and tostring(first.them) or "-",
+        })
+    end
+    -- Where to swim right now. Auto Eat's steering asks this first.
+    function swim.fight()
+        if not (goal and me) then return nil end
+        if not goal.target then return goal.x, goal.y, me end
+        local rec = goal.target.rec
+        local x, y = rec.x or rec.tx, rec.y or rec.ty
+        local time = math.min(math.sqrt((x - me.x) ^ 2 + (y - me.y) ^ 2) / 40, 0.8) -- aim where it is going to be
+        x, y = x + (tonumber(rec.vX) or 0) * time, y + (tonumber(rec.vY) or 0) * time
+        return x, Shared.Animals[me.animal].fly and y or math.min(y, -1), me
+    end
+
+    local layer = Instance.new("Frame")
+    layer.Name, layer.Size, layer.BackgroundTransparency, layer.ZIndex = "FightInfo", UDim2.fromScale(1, 1), 1, 0
+    layer.Parent = UI.ScreenGui
+    local GREEN, ORANGE, RED = Color3.fromRGB(80, 220, 130), Color3.fromRGB(255, 176, 84), Color3.fromRGB(255, 92, 92)
+    local tags = {}
+    local ring, line = Instance.new("Frame"), Instance.new("UIStroke")
+    ring.Name, ring.AnchorPoint, ring.Size, ring.BackgroundTransparency, ring.Visible = "Target", Vector2.new(0.5, 0.5), UDim2.fromOffset(46, 46), 1, false
+    local round = Instance.new("UICorner")
+    round.CornerRadius = UDim.new(1, 0)
+    line.Thickness, line.Color = 2, RED
+    round.Parent, line.Parent, ring.Parent = ring, ring, layer
+    UI:track(RunService.RenderStepped:Connect(function()
+        local cam, shown, ringed = workspace.CurrentCamera, 0, false
+        if me and cam then
+            local size = layer.AbsoluteSize
+            for _, it in ipairs(near) do
+                local wanted = target and it.id == target.id
+                if (info and shown < 8 and it.dist < 250) or wanted then
+                    local at = cam:WorldToScreenPoint(Vector3.new(it.rec.x or it.rec.tx, it.rec.y or it.rec.ty, 0))
+                    if at.X > 0 and at.Y > 0 and at.X < size.X and at.Y < size.Y then
+                        if wanted then ring.Position, ringed = UDim2.fromOffset(at.X, at.Y), true end
+                        if info then
+                            shown += 1
+                            local t = tags[shown]
+                            if not t then
+                                t = Instance.new("TextLabel")
+                                t.AnchorPoint, t.Size, t.BackgroundTransparency, t.ZIndex = Vector2.new(0.5, 0), UDim2.fromOffset(160, 16), 1, 0
+                                t.Font, t.TextSize, t.TextStrokeTransparency = Enum.Font.BuilderSansBold, 14, 0.4
+                                t.Parent = layer
+                                tags[shown] = t
+                            end
+                            t.Position, t.Visible = UDim2.fromOffset(at.X, at.Y + 28), true
+                            t.TextColor3 = it.you > it.them and RED or it.you * 1.3 > it.them and ORANGE or GREEN
+                            t.Text = ("You %d · Them %d"):format(it.you, it.them)
+                        end
+                    end
+                end
+            end
+        end
+        for i = shown + 1, #tags do tags[i].Visible = false end
+        ring.Visible = ringed
+    end))
+    UI:onUnload(function() hunting, escape, goal = false, false, nil; layer:Destroy() end)
+
+    local told, tries, nextTry = false, 0, 0
+    UI:loop(0.1, function()
+        if not (speedMult and Shared and getUpvalues) or told then return end
+        if not players and tries < 5 and os.clock() >= nextTry and env.getgc then
+            tries, nextTry = tries + 1, os.clock() + 4
+            pcall(findGroup)
+        end
+        local ok, problem = pcall(plan)
+        if ok then return end
+        reset()
+        told = true
+        warn("[Fish Evolve] Combat: " .. tostring(problem))
+        UI:notify("Combat stopped", "The game has changed, so this hub needs an update.", "danger", 10)
     end)
 end
 
