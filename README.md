@@ -29,9 +29,11 @@ If a game's hub can't be downloaded or has a typo, the default hub opens and a m
 ## What the default hub has
 
 - **Movement:** walk speed, jump power, air jump, fly, noclip
+- **Auto:** auto clicker (held tool or mouse pointer), instant prompts
 - **Players:** names, distance and health through walls, go to a player, watch a player
-- **World:** saved places, Ctrl + click to go, full bright, no fog, field of view
-- **Server:** anti-AFK, quiet or random server, rejoin
+- **World:** saved places, Ctrl + click to go, find objects by name, freecam, unlimited zoom, full bright, no fog, field of view
+- **Server:** anti-AFK, auto-rejoin, quiet or random server, rejoin
+- **Performance:** low graphics, FPS limit
 - **New Hub:** a ready-made AI prompt for building a hub for the game you are in
 
 Every tool puts things back as they were when you turn it off or close the hub. Settings are saved per game.

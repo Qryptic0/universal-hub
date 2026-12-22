@@ -8,12 +8,15 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local Lighting = game:GetService("Lighting")
 local TeleportService = game:GetService("TeleportService")
+local HttpService = game:GetService("HttpService")
+local GuiService = game:GetService("GuiService")
 local LocalPlayer = Players.LocalPlayer
+local env = (type(getgenv) == "function" and getgenv()) or _G
 
 local UI = CoolGUI.new({
     title        = "Universal Hub",
     subtitle     = "Any game",
-    version      = "v1.1",
+    version      = "v1.2",
     glyph        = "U",
     configFolder = "UniversalHub",
     perPlace     = true, -- a speed that is fine in one game can get you kicked in another
@@ -54,6 +57,11 @@ local function override()
         end
         table.clear(old)
     end
+    function o.forgetGone() -- objects the game has removed since
+        for obj in pairs(old) do
+            if not obj:IsDescendantOf(game) then old[obj] = nil end
+        end
+    end
     UI:onUnload(o.restore)
     return o
 end
@@ -61,9 +69,11 @@ end
 UI:addHomeTab()
 local catPlayer, catGame, catMisc = UI:addCategory("Player"), UI:addCategory("Game"), UI:addCategory("Misc")
 local tabMove    = UI:addTab("Movement", catPlayer, { icon = "bolt" })
+local tabAuto    = UI:addTab("Auto", catPlayer, { icon = "play" })
 local tabPlayers = UI:addTab("Players", catGame, { icon = "users" })
 local tabWorld   = UI:addTab("World", catGame, { icon = "globe" })
 local tabServer  = UI:addTab("Server", catMisc, { icon = "server" })
+local tabPerf    = UI:addTab("Performance", catMisc, { icon = "chart" })
 local tabNew     = UI:addTab("New Hub", catMisc, { icon = "code" })
 local tabSettings = UI:addTab("Settings", catMisc, { icon = "gear" })
 
@@ -104,6 +114,7 @@ end))
 
 local air = tabMove:addGroup("Fly and Noclip", true)
 local flyOn, flySpeed, flying = false, 60, nil
+local freeOn = false -- Freecam, further down: uses the same keys, so flying waits meanwhile
 local function stopFlying()
     if not flying then return end
     local f = flying
@@ -121,15 +132,15 @@ local function startFlying(hum, root)
     flying = { hum = hum, root = root, push = push, turn = turn, made = { push, turn, at } }
 end
 local function down(key) return UserInputService:IsKeyDown(Enum.KeyCode[key]) end
-local function flyDirection(cam, hum)
+local function flyDirection(facing, hum)
     local ahead, side, up = 0, 0, 0
     if not UserInputService:GetFocusedTextBox() then
         ahead = (down("W") and 1 or 0) - (down("S") and 1 or 0)
         side = (down("D") and 1 or 0) - (down("A") and 1 or 0)
         up = ((down("Space") or down("E")) and 1 or 0) - ((down("LeftControl") or down("Q")) and 1 or 0)
     end
-    local look, right = cam.CFrame.LookVector, cam.CFrame.RightVector
-    if ahead == 0 and side == 0 and hum.MoveDirection.Magnitude > 0.05 then -- thumbstick on a phone or controller
+    local look, right = facing.LookVector, facing.RightVector
+    if ahead == 0 and side == 0 and hum and hum.MoveDirection.Magnitude > 0.05 then -- thumbstick on a phone or controller
         local flat = Vector3.new(look.X, 0, look.Z)
         if flat.Magnitude > 0.01 then ahead = hum.MoveDirection:Dot(flat.Unit) end
         side = hum.MoveDirection:Dot(right)
@@ -143,14 +154,14 @@ air:addToggle("Fly", "WASD to steer, Space or E up, Ctrl or Q down.", false, fun
 end, "fly")
 air:addSlider("Fly Speed", "Studs per second.", 10, 400, flySpeed, function(v) flySpeed = v end, { flag = "flySpeed" })
 UI:track(RunService.RenderStepped:Connect(function()
-    if not flyOn then return end
+    if not flyOn or freeOn then return stopFlying() end
     local _, hum, root = parts()
     local cam = workspace.CurrentCamera
     if not (hum and root and cam) or hum.Health <= 0 then return stopFlying() end
     if flying and (flying.root ~= root or not flying.push.Parent) then stopFlying() end
     if not flying then startFlying(hum, root) end
     hum.PlatformStand = true
-    flying.push.VectorVelocity = flyDirection(cam, hum) * flySpeed
+    flying.push.VectorVelocity = flyDirection(cam.CFrame, hum) * flySpeed
     flying.turn.CFrame = cam.CFrame.Rotation
 end))
 UI:onUnload(stopFlying)
@@ -168,6 +179,54 @@ UI:track(RunService.Stepped:Connect(function()
     end
 end))
 tabMove:addGroup("Good to Know", true):addLabel("Right-click any switch to give it a key. Some games check for speed and flying, and can kick or ban you for it.")
+
+-- === AUTO ===
+local clicker = tabAuto:addGroup("Auto Clicker", true)
+local clickOn, clickSpeed, clickTool, clickWait = false, 10, true, 0
+clicker:addToggle("Auto Clicker", "Right-click this switch to give it a key.", false, function(on) clickOn = on end, "clicker")
+clicker:addDropdown("What to Click", "Held Tool also works while the game is in the background.", { "Held Tool", "Mouse Pointer" }, 1, function(_, i) clickTool = i == 1 end, "clickWhat")
+clicker:addSlider("Clicks per Second", "Many games ignore clicks that come faster than 10 to 15.", 1, 30, clickSpeed, function(v) clickSpeed = v end, { flag = "clickSpeed" })
+local function overHub(pos) -- so it never presses the hub's own buttons
+    if not (UI.Root and UI.Root.Visible) then return false end
+    local inset = GuiService:GetGuiInset()
+    local at, size = UI.Root.AbsolutePosition, UI.Root.AbsoluteSize
+    local x, y = pos.X, pos.Y - inset.Y
+    return x >= at.X and y >= at.Y and x <= at.X + size.X and y <= at.Y + size.Y
+end
+local function clickOnce()
+    if clickTool then
+        local char = LocalPlayer.Character
+        local tool = char and char:FindFirstChildOfClass("Tool")
+        if tool then tool:Activate() end
+        return
+    end
+    local pos = UserInputService:GetMouseLocation()
+    if overHub(pos) or UserInputService:GetFocusedTextBox() then return end
+    local input = game:GetService("VirtualInputManager")
+    input:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 0)
+    input:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 0)
+end
+UI:track(RunService.Heartbeat:Connect(function(dt)
+    if not clickOn then return end
+    clickWait -= dt
+    if clickWait > 0 then return end
+    clickWait = math.max(clickWait + 1 / clickSpeed, 0) -- keeps the exact pace at any frame rate
+    clickOnce()
+end))
+
+local prompts = tabAuto:addGroup("Prompts", true)
+local quickOn, quickKeep, promptsNear = false, override(), {}
+prompts:addToggle("Instant Prompts", "Hold-to-use buttons work with one tap.", false, function(on)
+    quickOn = on
+    if not on then return quickKeep.restore() end
+    for prompt in pairs(promptsNear) do quickKeep.set(prompt, "HoldDuration", 0) end
+end, "instantPrompts")
+local promptService = game:GetService("ProximityPromptService")
+UI:track(promptService.PromptShown:Connect(function(prompt)
+    promptsNear[prompt] = true
+    if quickOn then quickKeep.set(prompt, "HoldDuration", 0) end
+end))
+UI:track(promptService.PromptHidden:Connect(function(prompt) promptsNear[prompt] = nil end))
 
 -- === PLAYERS ===
 local esp = tabPlayers:addGroup("See Players", true)
@@ -266,26 +325,61 @@ UI:onUnload(stopWatching)
 
 -- === WORLD ===
 local places = tabWorld:addGroup("Places", true)
-local spots, spotNames, spotList = {}, { "No places saved" }, nil
-local function chosenSpot() return spots[spotList.get()] end
-spotList = places:addDropdown("Saved Place", "Kept until you leave the game.", spotNames, 1, function() end)
+local PLACES_DIR = "UniversalHub_Places" -- not in the config folder, where every file is a profile
+local PLACES_FILE = PLACES_DIR .. "/" .. game.PlaceId .. ".json"
+local spots, spotList = {}, nil -- { { name, { 12 numbers of the CFrame } }, ... }
+pcall(function()
+    if not env.isfile(PLACES_FILE) then return end
+    for _, spot in ipairs(HttpService:JSONDecode(env.readfile(PLACES_FILE))) do
+        if type(spot[1]) == "string" and type(spot[2]) == "table" and #spot[2] == 12 then table.insert(spots, spot) end
+    end
+end)
+local function spotNames()
+    local names = {}
+    for _, spot in ipairs(spots) do table.insert(names, spot[1]) end
+    return #names > 0 and names or { "No places saved" }
+end
+local function chosenSpot()
+    local _, i = spotList.get()
+    if not spots[i] then UI:notify("No place saved", "Press Save first.", "warning") end
+    return spots[i], i
+end
+local function spotsChanged(show)
+    spotList.setOptions(spotNames(), show)
+    local ok = pcall(function()
+        if not env.isfolder(PLACES_DIR) then env.makefolder(PLACES_DIR) end
+        env.writefile(PLACES_FILE, HttpService:JSONEncode(spots))
+    end)
+    if not ok then UI:notify("Kept for now only", "Your executor can't save files, so places are gone when you leave.", "warning") end
+end
+spotList = places:addDropdown("Saved Place", "Kept for the next time you play this game.", spotNames(), 1, function() end)
 places:addButtonRow("Places", "Save where you stand and go back later.", {
     { text = "Save", style = "success", callback = function()
         local _, _, root = parts()
         if not root then return UI:notify("No character", "Wait until you have spawned.", "warning") end
-        local here = root.CFrame
+        local here = { root.CFrame:GetComponents() }
         UI:prompt("Name this place", "Name", function(name)
             name = name:match("^%s*(.-)%s*$")
             if name == "" then return end
-            if not next(spots) then table.clear(spotNames) end
-            if not spots[name] then table.insert(spotNames, name) end
-            spots[name] = here
-            spotList.setOptions(spotNames, table.find(spotNames, name))
-        end, { defaultText = "Place " .. (next(spots) and #spotNames + 1 or 1) })
+            local at = #spots + 1
+            for i, spot in ipairs(spots) do
+                if spot[1] == name then at = i end
+            end
+            spots[at] = { name, here }
+            spotsChanged(at)
+        end, { defaultText = "Place " .. #spots + 1 })
     end },
     { text = "Go", style = "accent", callback = function()
-        local cf = chosenSpot()
-        if cf then moveTo(cf) else UI:notify("No place saved", "Press Save first.", "warning") end
+        local spot = chosenSpot()
+        if spot then moveTo(CFrame.new(table.unpack(spot[2]))) end
+    end },
+    { text = "Delete", callback = function()
+        local spot, i = chosenSpot()
+        if not spot then return end
+        UI:confirm("Delete this place?", spot[1], function()
+            table.remove(spots, i)
+            spotsChanged(1)
+        end, { confirmText = "Delete", style = "danger" })
     end },
 })
 local clickGo = false
@@ -301,6 +395,148 @@ UI:track(UserInputService.InputBegan:Connect(function(input, used)
     local _, _, root = parts()
     if hit and root then moveTo(root.CFrame.Rotation + hit.Position + Vector3.new(0, 3.5, 0)) end
 end))
+
+local finder = tabWorld:addGroup("Find Objects", true)
+local findText, findOn, found, foundTags, findRun, findHolder = "", false, {}, {}, 0, nil
+local MAX_TAGS, MAX_GLOWS = 60, 20 -- Roblox only draws a limited number of outlines
+local function middleOf(obj) return obj:IsA("Model") and obj:GetPivot().Position or obj.Position end
+local function clearFound()
+    for _, tag in ipairs(foundTags) do tag:Destroy() end
+    table.clear(foundTags)
+end
+-- Every model or part with the text in its name, nearest first. nil when a newer search took over.
+local function search()
+    findRun += 1
+    local mine, text, out = findRun, findText:lower(), {}
+    if text == "" then return out end
+    local skip = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr.Character then skip[plr.Character] = true end
+    end
+    local taken = {} -- a model that matched: its parts don't need a tag of their own
+    for i, obj in ipairs(workspace:GetDescendants()) do
+        if i % 5000 == 0 then
+            task.wait()
+            if mine ~= findRun then return nil end
+        end
+        if (obj:IsA("Model") or obj:IsA("BasePart")) and obj ~= workspace.Terrain and obj.Name:lower():find(text, 1, true) then
+            local up, inside = obj, false
+            while up and up ~= workspace do
+                if skip[up] or taken[up] then inside = true break end
+                up = up.Parent
+            end
+            if up and not inside then
+                taken[obj] = true
+                table.insert(out, obj)
+            end
+        end
+    end
+    local _, _, root = parts()
+    local from = root and root.Position or Vector3.zero
+    local away = {}
+    for _, obj in ipairs(out) do away[obj] = (middleOf(obj) - from).Magnitude end
+    table.sort(out, function(a, b) return away[a] < away[b] end)
+    return out
+end
+local function showFound()
+    local list = search()
+    if not list or not UI:isAlive() then return nil end
+    found = list
+    clearFound()
+    if not findOn then return list end
+    findHolder = findHolder or Instance.new("Folder")
+    findHolder.Name, findHolder.Parent = "UniversalHubFound", UI.ScreenGui
+    for i, obj in ipairs(list) do
+        if i > MAX_TAGS then break end
+        local part = obj:IsA("BasePart") and obj or obj:FindFirstChildWhichIsA("BasePart", true)
+        if part then
+            local board = Instance.new("BillboardGui")
+            board.AlwaysOnTop, board.Size, board.Adornee = true, UDim2.fromOffset(200, 18), part
+            local text = Instance.new("TextLabel")
+            text.BackgroundTransparency, text.Size, text.Font, text.TextSize = 1, UDim2.fromScale(1, 1), Enum.Font.GothamMedium, 13
+            text.TextStrokeTransparency, text.TextColor3, text.Text = 0.4, Color3.fromRGB(255, 214, 102), obj.Name
+            text.Parent, board.Parent = board, findHolder
+            table.insert(foundTags, board)
+        end
+        if i <= MAX_GLOWS then
+            local glow = Instance.new("Highlight")
+            glow.FillTransparency, glow.OutlineTransparency, glow.DepthMode = 0.7, 0, Enum.HighlightDepthMode.AlwaysOnTop
+            glow.FillColor, glow.OutlineColor, glow.Adornee = Color3.fromRGB(255, 214, 102), Color3.fromRGB(255, 214, 102), obj
+            glow.Parent = findHolder
+            table.insert(foundTags, glow)
+        end
+    end
+    return list
+end
+local function tellFound(list)
+    if list and findText ~= "" then UI:setStatus(#list == 0 and "Nothing called " .. findText or #list .. " found") end
+end
+finder:addInput("Name", "Part of a name is enough, such as chest or coin.", "Chest", "", function(text)
+    findText = text:match("^%s*(.-)%s*$")
+    if findOn then tellFound(showFound()) end
+end, "findText")
+finder:addToggle("Show Them", "Marks every match. Checks again every 10 seconds.", false, function(on)
+    findOn = on
+    if on then
+        task.spawn(function() tellFound(showFound()) end)
+    else
+        findRun += 1
+        clearFound()
+    end
+end)
+finder:addButton("Go to the Nearest", "Puts you on top of it.", "Go", function()
+    if findText == "" then return UI:notify("No name", "Type a name first.", "warning") end
+    local obj = (showFound() or found)[1]
+    local _, _, root = parts()
+    if not obj then return UI:notify("Nothing found", "Nothing near you is called " .. findText .. ". Far away things may not have loaded.", "warning") end
+    if root then moveTo(root.CFrame.Rotation + middleOf(obj) + Vector3.new(0, 4, 0)) end
+end, "accent")
+UI:loop(10, function() if findOn and findText ~= "" then showFound() end end)
+UI:onUnload(clearFound)
+
+local camera = tabWorld:addGroup("Camera", true)
+local freeSpeed, freeAt, freeYaw, freePitch = 60, nil, 0, 0
+local freeKeep, holdKeep, zoomKeep = override(), override(), override()
+local function stopFreecam()
+    if not freeAt then return end
+    freeAt = nil
+    freeKeep.restore()
+    holdKeep.restore()
+    UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+end
+camera:addToggle("Freecam", "WASD to move, Space or E up, Ctrl or Q down. Hold the right mouse button to look around.", false, function(on)
+    freeOn = on
+    if not on then stopFreecam() end
+end)
+camera:addSlider("Freecam Speed", "Studs per second.", 10, 500, freeSpeed, function(v) freeSpeed = v end, { flag = "freecamSpeed" })
+camera:addToggle("Unlimited Zoom", "Zoom out as far as you like, also in first person games.", false, function(on)
+    if not on then return zoomKeep.restore() end
+    zoomKeep.set(LocalPlayer, "CameraMode", Enum.CameraMode.Classic)
+    zoomKeep.set(LocalPlayer, "CameraMaxZoomDistance", 100000)
+end, "zoom")
+UI:track(RunService.RenderStepped:Connect(function(dt)
+    if not freeOn then return end
+    local cam = workspace.CurrentCamera
+    local _, hum, root = parts()
+    if not cam then return end
+    if not freeAt then
+        freeAt = cam.CFrame.Position
+        freePitch, freeYaw = cam.CFrame:ToOrientation()
+    end
+    freeKeep.set(cam, "CameraType", Enum.CameraType.Scriptable)
+    if root then holdKeep.set(root, "Anchored", true) end -- your character waits where it is
+    local looking = UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+    UserInputService.MouseBehavior = looking and Enum.MouseBehavior.LockCurrentPosition or Enum.MouseBehavior.Default
+    if looking then
+        local move = UserInputService:GetMouseDelta()
+        freeYaw -= move.X * 0.005
+        freePitch = math.clamp(freePitch - move.Y * 0.005, -1.5, 1.5)
+    end
+    local turn = CFrame.fromOrientation(freePitch, freeYaw, 0)
+    freeAt += flyDirection(turn, hum) * freeSpeed * dt
+    cam.CFrame = turn + freeAt
+end))
+UI:onUnload(stopFreecam)
 
 local view = tabWorld:addGroup("View", true)
 local bright, noFog, fovOn, fov = false, false, false, 90
@@ -345,7 +581,27 @@ UI:track(LocalPlayer.Idled:Connect(function()
     vu:CaptureController()
     vu:ClickButton2(Vector2.new())
 end))
-local reload = false
+local reload, rejoinOn, rejoining = false, true, false
+stay:addToggle("Auto-Rejoin", "Joins again by itself when you lose connection or get kicked.", true, function(on) rejoinOn = on end, "autoRejoin")
+local joinedAt = os.clock()
+local function connectionLost()
+    local code = GuiService:GetErrorCode()
+    -- Not for a failed hop (you are still in the game), or when you started playing somewhere else
+    if code == Enum.ConnectionError.OK or code.Name:find("^Teleport") or code.Name:find("Duplicate") then return end
+    if rejoining or not rejoinOn then return end
+    rejoining = true
+    -- Kicked right after joining: wait longer, so it doesn't join and get kicked over and over
+    task.wait(os.clock() - joinedAt < 120 and 60 or 5)
+    for try = 1, 10 do
+        if not (rejoinOn and UI:isAlive()) then break end
+        local queue = env.queue_on_teleport or env.queueonteleport
+        if reload and try == 1 and queue then pcall(queue, ('loadstring(game:HttpGet("%s"))()'):format(HUB_URL)) end
+        pcall(function() TeleportService:Teleport(game.PlaceId, LocalPlayer) end)
+        task.wait(math.min(15 * try, 120)) -- no internet: the next tries are further apart
+    end
+    rejoining = false
+end
+UI:track(GuiService.ErrorMessageChanged:Connect(connectionLost))
 stay:addToggle("Start Again After a Hop", "Turn on if this hub is not in your executor's AutoExec folder.", false, function(on) reload = on end, "reload")
 
 local servers = tabServer:addGroup("Servers", true)
@@ -368,6 +624,66 @@ UI:track(TeleportService.TeleportInitFailed:Connect(function(plr, _, message)
 end))
 
 tabServer:addGroup("This Server", true):addCopyRow("Copy Server ID", "Lets a friend find this exact server.", function() return game.JobId end, "Copy")
+
+-- === PERFORMANCE ===
+local perf = tabPerf:addGroup("Less Lag", true)
+local lowOn, lowKeep, qualityKeep = false, override(), override()
+local EFFECTS = { "ParticleEmitter", "Trail", "Beam", "Smoke", "Fire", "Sparkles", "PostEffect" }
+local function calm(obj)
+    for _, class in ipairs(EFFECTS) do
+        if obj:IsA(class) then return lowKeep.set(obj, "Enabled", false) end
+    end
+end
+perf:addToggle("Low Graphics", "Lowest quality, no particles, trails or blur.", false, function(on)
+    lowOn = on
+    if not on then
+        qualityKeep.restore()
+        return lowKeep.restore()
+    end
+    pcall(function() qualityKeep.set(settings().Rendering, "QualityLevel", Enum.QualityLevel.Level01) end)
+    for _, root in ipairs({ workspace, Lighting }) do
+        for i, obj in ipairs(root:GetDescendants()) do
+            if i % 5000 == 0 then
+                task.wait()
+                if not lowOn then return end
+            end
+            calm(obj)
+        end
+    end
+end, "lowGraphics")
+for _, root in ipairs({ workspace, Lighting }) do
+    UI:track(root.DescendantAdded:Connect(function(obj) if lowOn then calm(obj) end end))
+end
+UI:loop(30, function() if lowOn then lowKeep.forgetGone() end end)
+
+local setCap, getCap = env.setfpscap or setfpscap, env.getfpscap or getfpscap
+local fpsOn, fps, oldCap = false, 30, nil
+local function applyFps()
+    if not setCap then return end
+    if fpsOn then
+        oldCap = oldCap or (getCap and tonumber(getCap())) or 60
+        setCap(fps)
+    elseif oldCap then
+        setCap(oldCap)
+        oldCap = nil
+    end
+end
+local fpsSwitch = perf:addToggle("FPS Limit", "A low limit keeps your PC cool while you are away.", false, function(on)
+    fpsOn = on
+    applyFps()
+end, "fpsOn")
+local fpsSlider = perf:addSlider("Frames per Second", "15 to 30 is enough for farming.", 10, 240, fps, function(v)
+    fps = v
+    if fpsOn then applyFps() end
+end, { flag = "fps" })
+if not setCap then
+    fpsSwitch.setEnabled(false)
+    fpsSlider.setEnabled(false)
+end
+UI:onUnload(function()
+    fpsOn = false
+    applyFps()
+end)
 
 -- === NEW HUB ===
 -- A prompt for an AI that already knows what this game looks like, so a new hub starts from facts instead of guesses
