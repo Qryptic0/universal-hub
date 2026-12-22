@@ -24,17 +24,19 @@ local STYLES = {
     Balanced   = { reserve = .34, odds = 1.5, wars = 2, expandKeep = .15 },
     Aggressive = { reserve = .24, odds = 1.1, wars = 3, expandKeep = .10 },
 }
+-- Weapons are paid from what is left over. Cities win matches: buying missiles early made it lose more often in tests.
+local ARM_FROM, SHIP_SPARE, BOMB_SPARE = 20, 10, 3 -- city levels before silos; how many times the price you must own
 local STEPS = 10 -- the game counts 10 steps a second
 
 local function newBrain(E, opt, breathe)
     local B = { survey = nil, nextAt = {} }
-    local Const, Rules, Build, Sea, Arsenal = E.Const, E.Rules, E.Build, E.Sea, E.ArsenalRules
-    local Kind, Phase, Building = Const.Kind, Const.Phase, Const.Building
+    local Const, Rules, Build, Sea, Arsenal, Aim = E.Const, E.Rules, E.Build, E.Sea, E.ArsenalRules, E.Aim
+    local Kind, Phase, Building, Weapon, Unit = Const.Kind, Const.Phase, Const.Building, Const.Weapon, Const.Unit
     local r8, r16 = buffer.readu8, buffer.readu16
 
     local function due(name, step) return step >= (B.nextAt[name] or -1) end
     local function later(name, step, seconds) B.nextAt[name] = step + math.floor(seconds * STEPS) end
-    function B.reset() B.survey, B.nextAt, B.state = nil, {}, nil end
+    function B.reset() B.survey, B.nextAt, B.state, B.armed, B.target = nil, {}, nil, false, nil end
 
     -- One look over your land: who touches it and where, coast tiles, and tiles deep inside for buildings.
     function B.look(state)
@@ -42,6 +44,7 @@ local function newBrain(E, opt, breathe)
         local me, shown, terrain = state.local_owner, ctx.shown, ctx.terrain
         local owner, code, W, N = shown.owner, terrain.code, terrain.width, terrain.n
         local touch, tiles, coast, inland, front = {}, {}, {}, {}, {}
+        local ash, ashSeen = nil, 0 -- empty land with fallout: slow and costly, only for when nothing else is left
         local land, coastSeen, inlandSeen = 0, 0, 0
         local old = B.survey
         local y0, y1 = 0, N // W - 1
@@ -71,6 +74,9 @@ local function newBrain(E, opt, breathe)
                                     local n = (touch[o] or 0) + 1
                                     touch[o] = n
                                     if n == 1 or math.random(n) == 1 then tiles[o], front[o] = q, t end
+                                elseif c >= 2 and c <= 4 then
+                                    ashSeen += 1
+                                    if math.random(ashSeen) == 1 then ash = q end
                                 end
                             end
                         end
@@ -86,7 +92,7 @@ local function newBrain(E, opt, breathe)
             end
             breathe()
         end
-        B.survey = { touch = touch, tiles = tiles, front = front, coast = coast, inland = inland, land = land, y0 = top, y1 = bottom, step = shown.step }
+        B.survey = { touch = touch, tiles = tiles, front = front, coast = coast, inland = inland, land = land, ash = ash, y0 = top, y1 = bottom, step = shown.step }
         return B.survey
     end
 
@@ -190,8 +196,13 @@ local function newBrain(E, opt, breathe)
 
     -- LAND: send troops into empty land while there is any, but keep enough at home to keep growing.
     local function expand(ctx, me, style, look, out)
-        if not look.touch[0] then return end
         local troops, cap = ctx.troops(me), ctx.cap(me)
+        if not look.touch[0] then
+            if not look.ash or troops < cap * .6 or (out[0] or 0) > troops * .1 then return end
+            local order = send(ctx, me, look.ash, troops * .25)
+            if order then return order, "Taking back fallout land", 6 end
+            return
+        end
         local spare = troops - cap * style.expandKeep
         if spare < math.max(cap * .04, 200) then return end
         if (out[0] or 0) > troops * .5 then return end
@@ -314,6 +325,25 @@ local function newBrain(E, opt, breathe)
                 if a then return a, b, c end
             end
         end
+        local cities, silos, silo, battery = {}, {}, have[Building.Silo] or 0, have[Building.Battery] or 0
+        for _, id in ctx.buildingsOf(me) do
+            local b = shown.buildings[id]
+            if b.kind == Building.City then cities[#cities + 1] = b.tile elseif b.kind == Building.Silo then silos[#silos + 1] = b.tile end
+        end
+        if opt.shield and city >= ARM_FROM and battery < math.min(8, city * .2) and due("armed", shown.step) then
+            later("armed", shown.step, 5)
+            for _, b in shown.buildings do -- only worth it once somebody could fire at you
+                if b.kind == Building.Silo and b.owner ~= me and not friendly(ctx, me, b.owner) then B.armed = true break end
+            end
+        end
+        if opt.shield and B.armed and city >= ARM_FROM and battery < math.min(8, city * .2) then
+            local a, b, c = try(Building.Battery, cities, "Building missile defense")
+            if a then return a, b, c end
+        end
+        if opt.missiles and city >= ARM_FROM and silo < (if gold > 4e7 then 12 elseif gold > 1.2e7 then 5 elseif city >= 12 then 2 else 1) then
+            local a, b, c = try(Building.Silo, if silo > 0 and math.random() < .5 then silos else look.inland, "Building a missile silo")
+            if a then return a, b, c end
+        end
         local coastal = #look.coast > 0
         if coastal and (port == 0 or (port + 1) <= city * .75) then
             local a, b, c = try(Building.Port, look.coast, "Building a port")
@@ -324,6 +354,82 @@ local function newBrain(E, opt, breathe)
             if a then return a, b, c end
         end
         return try(Building.City, look.inland, "Building a city")
+    end
+
+    -- MISSILES: at the biggest rival, where the blast hits a lot of their land and nobody you are friends with.
+    local function pickTarget(ctx, me, look)
+        local shown, best, bestScore = ctx.shown, nil, 0
+        for id, o in shown.owners do
+            if id ~= me and o.alive and o.land >= 1500 and o.kind ~= Kind.Tribe and not friendly(ctx, me, id) and not (person(o) and not opt.players) then
+                local score = o.land * (if look.touch[id] then 1.6 else 1) * math.clamp(ctx.troops(id) / (ctx.troops(me) + 1), .3, 2)
+                if score > bestScore then best, bestScore = id, score end
+            end
+        end
+        return best
+    end
+    local function missile(ctx, me, look)
+        local shown = ctx.shown
+        local ready = Aim.readySilos(ctx, me)
+        if #ready == 0 then return end
+        local id = pickTarget(ctx, me, look)
+        B.target = id
+        if not id then return end
+        local gold, land = ctx.gold(me), shown.owners[id].land
+        local function can(w, spare) return Aim.price(ctx, w) * spare <= gold end
+        local weapon = if land > shown.victoryLand * .06 and can(Weapon.MultiWarhead, BOMB_SPARE) then Weapon.MultiWarhead
+            elseif land > 12000 and can(Weapon.HydrogenBomb, BOMB_SPARE) then Weapon.HydrogenBomb
+            elseif land <= 12000 and can(Weapon.AtomicBomb, BOMB_SPARE) then Weapon.AtomicBomb else nil
+        if not weapon then return end
+        local owner, W, N = shown.owner, ctx.terrain.width, ctx.terrain.n
+        local spots = { look.tiles[id] or shown.owners[id].start }
+        for _, b in ctx.buildingsOf(id) do spots[#spots + 1] = shown.buildings[b].tile end
+        local _, radius = Aim.blast(ctx, weapon)
+        radius = math.max(radius, 10)
+        local best, bestScore
+        for _ = 1, math.min(10, #spots) do
+            local t = spots[math.random(#spots)]
+            if t >= 0 and r16(owner, t * 2) == id then
+                local hit, mineHit, bad = 0, 0, false
+                if weapon ~= Weapon.MultiWarhead then
+                    for _ = 1, 60 do
+                        local a, d = math.random() * 6.283, math.sqrt(math.random()) * radius
+                        local x, y = math.floor(t % W + math.cos(a) * d), math.floor(t // W + math.sin(a) * d)
+                        local q = y * W + x
+                        if x >= 0 and x < W and q >= 0 and q < N then
+                            local o = r16(owner, q * 2)
+                            if o == id then hit += 1 elseif o == me then mineHit += 1 elseif o ~= 0 and friendly(ctx, me, o) then bad = true end
+                        end
+                    end
+                end
+                local score = (hit + 5 - mineHit * 5) * (if #Aim.threats(ctx, me, t) > 0 then .4 else 1)
+                if not bad and score > (bestScore or 0) then best, bestScore = t, score end
+            end
+        end
+        if not best then return end
+        local check = Aim.check(ctx, me, weapon, best, 1)
+        if not check.ok or Aim.breaksAlliance(ctx, me, weapon, best) then return end
+        local label = if weapon == Weapon.MultiWarhead then "Multi-warhead missile" elseif weapon == Weapon.HydrogenBomb then "Hydrogen bomb" else "Atomic bomb"
+        return { kind = "launch", weapon = weapon, tile = best, count = 1 }, label .. " at " .. name(shown.owners[id]), if gold > Aim.price(ctx, weapon) * 4 then 3 else 8
+    end
+
+    -- WARSHIPS: a few near your ports. They guard your trade and sink landings on their own.
+    local function warship(ctx, me, look)
+        local shown, terrain = ctx.shown, ctx.terrain
+        local ports = {}
+        for _, id in ctx.buildingsOf(me) do
+            local b = shown.buildings[id]
+            if b.kind == Building.Port and b.done <= shown.step then ports[#ports + 1] = b.tile end
+        end
+        local owned = Sea.warshipsOf(ctx, me)
+        if #ports < 2 or owned >= math.min(5, 1 + #ports // 3) or ctx.gold(me) < Sea.warshipPrice(ctx, owned) * SHIP_SPARE then return end
+        local W = terrain.width
+        for _ = 1, 40 do
+            local from = ports[math.random(#ports)]
+            local t = from + math.random(-60, 60) + math.random(-60, 60) * W
+            if t >= 0 and t < terrain.n and r8(terrain.code, t) % 8 <= 1 and Sea.warshipCheck(ctx, me, t).ok then
+                return { kind = "warship", tile = t }, "Sending out a warship", 20
+            end
+        end
     end
 
     -- FRIENDS: say yes to those who ask, keep alliances going, and ask the strongest neighbours.
@@ -431,6 +537,8 @@ local function newBrain(E, opt, breathe)
         if not order then order, words = try(opt.defend, "back", strikeBack, style, look, out) end
         if not order then order, words = try(opt.defend, "retreat", retreat, out) end
         if not order then order, words = try(opt.expand, "expand", expand, style, look, out) end
+        if not order then order, words = try(opt.missiles, "missile", missile, look) end
+        if not order then order, words = try(opt.warships, "warship", warship, look) end
         if not order then order, words = try(opt.build, "build", build, look) end
         if not order then order, words = try(opt.war, "war", war, style, look, out, wars) end
         if not order then order, words = try(opt.breakAllies, "leave", leaveAlly, look) end
@@ -456,7 +564,7 @@ end
 local UI = CoolGUI.new({
     title        = "RoWorld",
     subtitle     = "Plays the map for you",
-    version      = "v1.0",
+    version      = "v1.1",
     glyph        = "R",
     theme        = "obsidian",
     configFolder = "RoWorld",
@@ -520,7 +628,7 @@ end
 
 -- === AUTOPILOT ===
 local on, pace = false, 1.5
-local opt = { style = "Balanced", start = true, expand = true, war = true, players = true, defend = true, boats = true, build = true, posts = true, reinforce = true, friends = true, askAllies = true, breakAllies = false }
+local opt = { style = "Balanced", start = true, expand = true, war = true, players = true, defend = true, boats = true, build = true, posts = true, missiles = true, shield = true, warships = true, reinforce = true, friends = true, askAllies = true, breakAllies = false }
 local slice = os.clock()
 local function breathe() -- reading the whole map takes a while, so it is spread over frames
     if os.clock() - slice > 0.003 then
@@ -549,11 +657,14 @@ local function part(title, desc, key) parts:addToggle(title, desc, opt[key], fun
 part("Pick a Start", "Finds open land away from others, near water.", "start")
 part("Take Empty Land", "While there is any next to you.", "expand")
 part("Attack", "The neighbor that is easiest to beat. Never allies or teammates.", "war")
-part("Attack Real Players", "Off: only nations and tribes.", "players")
+part("Attack Real Players", "Off: only nations and tribes, also for boats and missiles.", "players")
 part("Hit Back", "Answers attacks on you and calls off hopeless ones.", "defend")
 part("Send Boats", "Lands on other coasts when nothing nearby is worth it.", "boats")
 part("Build", "Cities first, then ports and factories.", "build")
 part("Defense Posts", "Where a stronger neighbor touches your land.", "posts")
+part("Launch Missiles", "Bombs your biggest rival with gold you have left over. Never where allies would be hit.", "missiles")
+part("Missile Defense", "Protects your cities once someone else has a silo.", "shield")
+part("Warships", "A few near your ports, to guard trade and stop landings.", "warships")
 part("Reinforcements", "If you own them in the game's shop.", "reinforce")
 
 -- === ALLIANCES ===
