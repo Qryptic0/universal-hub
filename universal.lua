@@ -1,6 +1,9 @@
 -- Universal Hub, the default hub: general tools that work in most games. Made with Cool GUI.
 
-local CoolGUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.12/library.lua"))()
+local env = (type(getgenv) == "function" and getgenv()) or _G
+local shared = env._UniversalHub -- set by hub.lua, which keeps a copy of every download for when GitHub is down
+local function download(url) return shared and shared.get(url) or game:HttpGet(url, true) end
+local CoolGUI = loadstring(download("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.12/library.lua"))()
 local HUB_URL = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/hub.lua"
 
 local Players = game:GetService("Players")
@@ -11,12 +14,11 @@ local TeleportService = game:GetService("TeleportService")
 local HttpService = game:GetService("HttpService")
 local GuiService = game:GetService("GuiService")
 local LocalPlayer = Players.LocalPlayer
-local env = (type(getgenv) == "function" and getgenv()) or _G
 
 local UI = CoolGUI.new({
     title        = "Universal Hub",
     subtitle     = "Any game",
-    version      = "v1.7",
+    version      = "v1.8",
     glyph        = "U",
     configFolder = "UniversalHub",
     perPlace     = true, -- a speed that is fine in one game can get you kicked in another
@@ -66,6 +68,7 @@ local function override()
     return o
 end
 
+local switches = {} -- the ones a game's own hub may have too, by flag
 UI:addHomeTab()
 local catPlayer, catGame, catMisc = UI:addCategory("Player"), UI:addCategory("Game"), UI:addCategory("Misc")
 local tabMove    = UI:addTab("Movement", catPlayer, { icon = "bolt" })
@@ -167,7 +170,7 @@ end))
 UI:onUnload(stopFlying)
 
 local noclip, clipKeep = false, override()
-air:addToggle("Noclip", "Walk through walls.", false, function(on)
+switches.noclip = air:addToggle("Noclip", "Walk through walls.", false, function(on)
     noclip = on
     if not on then clipKeep.restore() end
 end, "noclip")
@@ -279,7 +282,7 @@ local function drawTags()
         end
     end
 end
-esp:addToggle("Show Players", "Name, distance and health through walls.", false, function(on)
+switches.esp = esp:addToggle("Show Players", "Name, distance and health through walls.", false, function(on)
     espOn = on
     if on then drawTags() else clearTags() end
 end, "esp")
@@ -383,7 +386,7 @@ places:addButtonRow("Places", "Save where you stand and go back later.", {
     end },
 })
 local clickGo = false
-places:addToggle("Ctrl + Click to Go", "Hold Ctrl and click where you want to be.", false, function(on) clickGo = on end, "clickGo")
+switches.clickGo = places:addToggle("Ctrl + Click to Go", "Hold Ctrl and click where you want to be.", false, function(on) clickGo = on end, "clickGo")
 UI:track(UserInputService.InputBegan:Connect(function(input, used)
     if used or not clickGo or input.UserInputType ~= Enum.UserInputType.MouseButton1 or not down("LeftControl") then return end
     local cam, char = workspace.CurrentCamera, LocalPlayer.Character
@@ -509,7 +512,7 @@ camera:addToggle("Freecam", "WASD to move, Space or E up, Ctrl or Q down. Hold t
     if not on then stopFreecam() end
 end)
 camera:addSlider("Freecam Speed", "Studs per second.", 10, 500, freeSpeed, function(v) freeSpeed = v end, { flag = "freecamSpeed" })
-camera:addToggle("Unlimited Zoom", "Zoom out as far as you like, also in first person games.", false, function(on)
+switches.zoom = camera:addToggle("Unlimited Zoom", "Zoom out as far as you like, also in first person games.", false, function(on)
     if not on then return zoomKeep.restore() end
     zoomKeep.set(LocalPlayer, "CameraMode", Enum.CameraMode.Classic)
     zoomKeep.set(LocalPlayer, "CameraMaxZoomDistance", 100000)
@@ -541,15 +544,15 @@ UI:onUnload(stopFreecam)
 local view = tabWorld:addGroup("View", true)
 local bright, noFog, fovOn, fov = false, false, false, 90
 local lightKeep, fogKeep, fovKeep = override(), override(), override()
-view:addToggle("Full Bright", "No shadows, always daylight.", false, function(on)
+switches.fullBright = view:addToggle("Full Bright", "No shadows, always daylight.", false, function(on)
     bright = on
     if not on then lightKeep.restore() end
 end, "fullBright")
-view:addToggle("No Fog", "See all the way to the edge of the map.", false, function(on)
+switches.noFog = view:addToggle("No Fog", "See all the way to the edge of the map.", false, function(on)
     noFog = on
     if not on then fogKeep.restore() end
 end, "noFog")
-view:addToggle("Field of View", "Keeps your view as wide as the number below.", false, function(on)
+switches.fovOn = view:addToggle("Field of View", "Keeps your view as wide as the number below.", false, function(on)
     fovOn = on
     if not on then fovKeep.restore() end
 end, "fovOn")
@@ -634,7 +637,7 @@ local function calm(obj)
         if obj:IsA(class) then return lowKeep.set(obj, "Enabled", false) end
     end
 end
-perf:addToggle("Low Graphics", "Lowest quality, no particles, trails or blur.", false, function(on)
+switches.lowGraphics = perf:addToggle("Low Graphics", "Lowest quality, no particles, trails or blur.", false, function(on)
     lowOn = on
     if not on then
         qualityKeep.restore()
@@ -1086,4 +1089,27 @@ end
 
 tabSettings:addSettingsPreset()
 UI:applyAutoLoad()
+
+-- === NEXT TO A GAME'S OWN HUB ===
+-- Switches that hub has too stay off here while it is open, and come back when it closes
+switches.fpsOn = setCap and fpsSwitch or nil
+local paused = {} -- flag -> whether it was on
+local function share()
+    local new = false
+    for flag, switch in pairs(switches) do
+        local taken = shared ~= nil and shared.has(flag)
+        if taken and paused[flag] == nil then
+            paused[flag], new = UI:getFlag(flag) == true, true
+            if paused[flag] then UI:setFlag(flag, false) end
+            switch.setEnabled(false)
+        elseif not taken and paused[flag] ~= nil then
+            switch.setEnabled(true)
+            if paused[flag] then UI:setFlag(flag, true) end
+            paused[flag] = nil
+        end
+    end
+    return new
+end
+if share() then UI:notify("Some switches are off", "This game's own hub has them too. Use them there.", "info", 6) end
+UI:loop(2, function() share() end) -- a loop stops when its function returns false
 return UI

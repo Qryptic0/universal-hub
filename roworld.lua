@@ -6,7 +6,10 @@
 -- This hub reads that copy, asks the engine's own rules what is allowed right now, and sends the same orders a click does.
 -- It never touches admin or tester messages, and it can't do anything you could not do by hand.
 
-local CoolGUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.12/library.lua"))()
+local env = (type(getgenv) == "function" and getgenv()) or _G
+local shared = env._UniversalHub -- set by hub.lua, which keeps a copy of every download for when GitHub is down
+local function download(url) return shared and shared.get(url) or game:HttpGet(url, true) end
+local CoolGUI = loadstring(download("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.12/library.lua"))()
 local DEFAULT_HUB = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/universal.lua"
 local HUB_URL = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/hub.lua"
 local HOP_URL = "https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.12/addons/serverhop.lua"
@@ -14,7 +17,6 @@ local HOP_URL = "https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local LocalPlayer = Players.LocalPlayer
-local env = (type(getgenv) == "function" and getgenv()) or _G
 
 -- === BRAIN ===
 -- Decides one order at a time. It only reads what the game already shows you, asks the game's own rules whether an
@@ -564,7 +566,7 @@ end
 local UI = CoolGUI.new({
     title        = "RoWorld",
     subtitle     = "Plays the map for you",
-    version      = "v1.1",
+    version      = "v1.2",
     glyph        = "R",
     theme        = "obsidian",
     configFolder = "RoWorld",
@@ -859,6 +861,11 @@ tools:addButtonRow("Join Another Server", "Quiet has the fewest players.", {
 })
 tools:addButton("Join This Server Again", "Fixes most stuck games.", "Rejoin", function() travel("rejoin", {}) end)
 tools:addButton("Default Hub", "Opens next to this one: auto-rejoin, FPS limit, Record Actions and Copy Prompt.", "Open", function()
+    if shared then
+        local opened, why = shared.openDefault()
+        if not opened then UI:notify("Could not open", "The default hub " .. why, "danger") end
+        return
+    end
     local ok, src = pcall(function() return game:HttpGet(DEFAULT_HUB, true) end)
     local fn = ok and loadstring(src, "=Universal Hub")
     if not fn then return UI:notify("Could not open", "The default hub did not download. Try again.", "danger") end

@@ -6,6 +6,14 @@ One script for every Roblox game. It loads the hub made for the game you are in,
 loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/universal-hub/main/hub.lua", true))()
 ```
 
+For your executor's AutoExec folder, use this one. It also starts when GitHub is down, once the hub has worked one time:
+
+```lua
+local ok, src = pcall(function() return game:HttpGet("https://raw.githubusercontent.com/Qryptic0/universal-hub/main/hub.lua", true) end)
+local run = ok and loadstring(src) or loadstring(readfile("UniversalHub_Backup/hub.lua"))
+run()
+```
+
 Keep the `true`: without it Roblox reuses the copy it downloaded earlier until you close the game, so you would miss updates.
 
 | File | Purpose |
@@ -29,7 +37,13 @@ local GAMES = {
 }
 ```
 
-If a game's hub can't be downloaded or has a typo, the default hub opens and a message says why.
+`has` is optional: `has = { "noclip", "fullBright" }` names switches of the default hub that the game's hub has too. The default hub turns them off while both are open.
+
+## Backup and updates
+
+- **Backup:** every version that starts properly is saved in `UniversalHub_Backup` in your executor's workspace folder. If the newest one can't be downloaded, has a typo or stops while starting, the saved one opens and a message says why. Without a saved one, the default hub opens.
+- **Updates:** open hubs look for a new version every 15 minutes and show a message with a *Reload* button. Nothing restarts by itself.
+- To use both in your own hub, download the library with `getgenv()._UniversalHub.get(url)` and end the script with `return UI`.
 
 ## Record Actions
 

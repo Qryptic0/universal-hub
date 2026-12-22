@@ -6,19 +6,21 @@
 -- speedMult asks FinShared.bloodMoonMul("spd") for the Blood Moon speed bonus, and nothing else asks for "spd",
 -- so that one function is where the slider goes in. Other players, bites and skills are not touched.
 
-local CoolGUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.12/library.lua"))()
+local env = (type(getgenv) == "function" and getgenv()) or _G
+local shared = env._UniversalHub -- set by hub.lua, which keeps a copy of every download for when GitHub is down
+local function download(url) return shared and shared.get(url) or game:HttpGet(url, true) end
+local CoolGUI = loadstring(download("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.12/library.lua"))()
 local DEFAULT_HUB = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/universal.lua"
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local LocalPlayer = Players.LocalPlayer
-local env = (type(getgenv) == "function" and getgenv()) or _G
 
 local UI = CoolGUI.new({
     title        = "Fish Evolve",
     subtitle     = "Speed, food, combat and evolving",
-    version      = "v1.9",
+    version      = "v1.10",
     glyph        = "F",
     theme        = "obsidian",
     configFolder = "FishEvolve",
@@ -913,6 +915,11 @@ UI:track(LocalPlayer.Idled:Connect(function()
     vu:ClickButton2(Vector2.new())
 end))
 tools:addButton("Default Hub", "Opens next to this one: auto-rejoin, server hop, FPS limit, Record Actions and Copy Prompt.", "Open", function()
+    if shared then
+        local opened, why = shared.openDefault()
+        if not opened then UI:notify("Could not open", "The default hub " .. why, "danger") end
+        return
+    end
     local ok, src = pcall(function() return game:HttpGet(DEFAULT_HUB, true) end)
     local fn = ok and loadstring(src, "=Universal Hub")
     if not fn then return UI:notify("Could not open", "The default hub did not download. Try again.", "danger") end

@@ -8,11 +8,15 @@
 -- === YOUR GAMES ===
 -- To add one: join the game, open the default hub > New Hub > "Copy Line for hub.lua", paste it here and fill in the url.
 -- The number is the GameId. It is the same in every place of a game, unlike the PlaceId.
+-- "has" is optional: switches of the default hub (their flag names) that this hub has too. They stay off while both are open.
 local GAMES = {
-    [767752328] = { name = "SPTS", url = "https://raw.githubusercontent.com/Qryptic0/spts-testing/main/spts_utility.lua" },
-    [10775510971] = { name = "Fish Evolve", url = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/fish_evolve.lua" },
+    [767752328] = { name = "SPTS", url = "https://raw.githubusercontent.com/Qryptic0/spts-testing/main/spts_utility.lua",
+        has = { "noclip", "zoom", "clickGo", "fullBright", "noFog", "lowGraphics", "fpsOn", "esp" } },
+    [10775510971] = { name = "Fish Evolve", url = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/fish_evolve.lua",
+        has = { "fovOn" } },
     [10768172922] = { name = "RoWorld [World PvP]", url = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/roworld.lua" },
 }
+local HUB_URL = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/hub.lua"
 local DEFAULT = { name = "Universal Hub", url = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/universal.lua" }
 
 -- AutoExec and a queued teleport script can both start this in the same second
@@ -30,34 +34,171 @@ local function say(text)
     end)
 end
 
--- Returns the hub ready to run, or nil and why not
-local function fetch(hub)
+-- === BACKUP ===
+-- Everything that worked is kept in the executor's workspace folder, so hubs also start when GitHub is down
+local FOLDER = "UniversalHub_Backup"
+local function fileOf(url)
+    return FOLDER .. "/" .. url:gsub("^https://raw%.githubusercontent%.com/", ""):gsub("%.lua$", ""):gsub("[^%w%-]", "_") .. ".lua"
+end
+local function kept(url)
+    local ok, src = pcall(function() return env.isfile(fileOf(url)) and env.readfile(fileOf(url)) end)
+    return ok and type(src) == "string" and loadstring(src) and src or nil
+end
+local function keep(url, src)
+    pcall(function()
+        if env.isfile(fileOf(url)) and env.readfile(fileOf(url)) == src then return end
+        if not env.isfolder(FOLDER) then env.makefolder(FOLDER) end
+        env.writefile(fileOf(url), src)
+    end)
+end
+
+-- === DOWNLOAD ===
+-- Returns the text, or nil and why not
+local function download(url, tries)
     local why
-    for try = 1, 3 do
-        local ok, src = pcall(function() return game:HttpGet(hub.url, true) end)
-        if ok and type(src) == "string" and #src > 0 and not src:find("^%d%d%d: ") then
-            local fn, err = loadstring(src, "=" .. hub.name)
-            if fn then return fn end
-            return nil, "has an error: " .. tostring(err)
-        end
-        why = "could not be downloaded (" .. tostring(src):sub(1, 80) .. ")"
-        if try < 3 then task.wait(try) end
+    for try = 1, tries do
+        local ok, src
+        task.spawn(function()
+            local good, got = pcall(function() return game:HttpGet(url, true) end)
+            ok, src = good, got
+        end)
+        local from = os.clock()
+        while ok == nil and os.clock() - from < 20 do task.wait() end
+        if ok and type(src) == "string" and #src > 0 and not src:find("^%d%d%d: ") then return src end
+        why = "could not be downloaded (" .. (ok == nil and "no answer" or tostring(src):sub(1, 80)) .. ")"
+        if try < tries then task.wait(try) end
     end
     return nil, why
 end
 
-local hub = GAMES[game.GameId] or DEFAULT
-local run, why = fetch(hub)
-if not run and hub ~= DEFAULT then
-    say(hub.name .. " " .. why .. ". Loading the default hub instead.")
-    hub = DEFAULT
-    run, why = fetch(hub)
+-- For files a hub needs, like the library. Hubs call it through env._UniversalHub.get
+local function get(url)
+    local old = kept(url)
+    local src = download(url, old and 1 or 3)
+    if src and loadstring(src) then
+        keep(url, src)
+        return src
+    end
+    return old
 end
-if not run then return say(hub.name .. " " .. why) end
 
--- A hub that stops halfway may already be on screen, so the default hub is not put on top of it
-local ok, err = xpcall(run, function(e) return tostring(e) .. "\n" .. debug.traceback() end)
+-- === START ===
+local old = env._UniversalHub
+local api = { get = get, running = old and old.running or {} } -- running: hub name -> { hub, src, ui }
+env._UniversalHub = api
+
+-- Runs a hub. If it stops halfway, its window is closed again
+local function run(hub, src)
+    local fn, err = loadstring(src, "=" .. hub.name)
+    if not fn then return false, "has an error: " .. tostring(err) end
+    local before = {}
+    for name, window in pairs(env._CoolGUI_Hubs or {}) do before[name] = window end
+    local ok, ui = xpcall(fn, function(e) return tostring(e) .. "\n" .. debug.traceback() end)
+    if not ok then
+        warn(ui)
+        for name, window in pairs(env._CoolGUI_Hubs or {}) do
+            if before[name] ~= window then pcall(window.close) end
+        end
+        return false, "stopped while starting"
+    end
+    api.running[hub.name] = { hub = hub, src = src, ui = type(ui) == "table" and ui.isAlive and ui or nil }
+    return true
+end
+
+-- Runs the newest version, or the last one that worked. Returns whether a hub is open, and what went wrong
+local function start(hub, src)
+    local backup = kept(hub.url)
+    local why, ok
+    if not src then src, why = download(hub.url, backup and 2 or 3) end
+    if src then
+        ok, why = run(hub, src)
+        if ok then
+            keep(hub.url, src)
+            return true
+        end
+    end
+    if backup and backup ~= src and run(hub, backup) then
+        api.running[hub.name].skip = src -- don't offer the broken version as an update
+        say(hub.name .. " " .. why .. ". Using the last version that worked.")
+        return true
+    end
+    return false, why
+end
+
+local function isOpen(hub)
+    local r = api.running[hub.name]
+    return r ~= nil and r.ui ~= nil and r.ui:isAlive()
+end
+
+-- Opens the default hub next to a game's own hub
+function api.openDefault() return start(DEFAULT) end
+-- Does the game's own hub already do this? The default hub then turns its own switch off, so they don't fight over it
+function api.has(flag)
+    local own = GAMES[game.GameId]
+    return own ~= nil and own.has ~= nil and table.find(own.has, flag) ~= nil and isOpen(own)
+end
+
+local hub = GAMES[game.GameId] or DEFAULT
+local ok, why = start(hub)
 if not ok then
-    say(hub.name .. " stopped while starting. Press F9 for details.")
-    warn(err)
+    say(hub.name .. " " .. why .. (hub ~= DEFAULT and ". Loading the default hub instead." or ""))
+    if hub ~= DEFAULT then
+        ok, why = start(DEFAULT)
+        if not ok then say(DEFAULT.name .. " " .. why) end
+    end
+end
+
+-- The line in AutoExec runs this copy when GitHub is down
+if ok and env.writefile then
+    local src = download(HUB_URL, 1)
+    if src and loadstring(src) then
+        pcall(function()
+            if not env.isfolder(FOLDER) then env.makefolder(FOLDER) end
+            env.writefile(FOLDER .. "/hub.lua", src)
+        end)
+    end
+end
+
+-- === UPDATES ===
+-- Looks for new versions of the open hubs. It only tells you: nothing restarts until you press Reload.
+-- GitHub can mix old and new copies for 5 minutes after a change, so a new version counts once two checks in a row see it.
+local EVERY, AGAIN = 15 * 60, 6 * 60
+local function check(r)
+    local src = download(r.hub.url, 1)
+    if not src or src == r.src or src == r.skip then
+        r.seen = nil
+        return false
+    end
+    if src == r.offered then return false end
+    if src ~= r.seen then
+        r.seen = src
+        return true -- look again soon
+    end
+    r.seen = nil
+    if not loadstring(src) then return false end
+    local told = r.offered ~= nil
+    r.offered = src
+    if told then return false end -- the message is still there, and Reload takes the newest
+    r.ui:notify("Update ready", r.hub.name .. " has a new version. Reload when it suits you.", "info", math.huge, {
+        actionText = "Reload",
+        onAction = function()
+            task.defer(function()
+                local fine, err = start(r.hub, r.offered)
+                if not fine then say(r.hub.name .. " " .. err) end
+            end)
+        end,
+    })
+    return false
+end
+while env._UniversalHub == api do
+    local soon = false
+    for name, r in pairs(table.clone(api.running)) do
+        if not (r.ui and r.ui:isAlive()) then
+            api.running[name] = nil
+        elseif r.checked and check(r) then
+            soon = true
+        end
+        r.checked = true -- it was just downloaded, so the first look can wait
+    end
+    task.wait(soon and AGAIN or EVERY)
 end
