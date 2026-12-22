@@ -11,6 +11,8 @@
 --     An explosion of 80 studs instead of 10 hurt a zombie 12 studs away, but none of the 15 at 21 to 56 studs.
 --     Shooting faster: with a Gatling the server took about 13.5 hits per second at 1x, 1.5x, 2x, 3x and 5x alike.
 --     One bullet through several zombies (PenetrationAmount): never more hits counted than bullets.
+--     Bullets through walls (PenetrationType): 0 of 14 counted through glass and pipes, 191 of 197 in the open.
+--     Standing on nothing: 15 studs up nothing hurt you, but the server put you down after 6 to 9 seconds.
 --   What does count: the head. HeadshotMultiplier is 2 on many guns.
 --   Zombies: models with a ZombieId, bosses have IsBoss. You see a copy of them in workspace.ClientZombieVisuals.
 -- Against other players (VS) the gun mods and aim help pause: they are for zombies.
@@ -33,7 +35,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Call of Mini Zombies 2",
     subtitle     = "Gun mods, aim and zombie ESP",
-    version      = "v1.3",
+    version      = "v1.4",
     glyph        = "Z",
     theme        = "obsidian",
     configFolder = "CallOfMiniZombies2",
@@ -211,6 +213,11 @@ end
 
 -- === AIM ===
 local aimOn, aimWidth, aimRange, headOn, autoOn, autoRange, pressing = false, 12, 200, true, false, 80, nil
+local autoBoss, waitUp = false, true
+local function isUp(zombie) -- it can't be hurt while it climbs out of the ground
+    local state = zombie.model:GetAttribute("VisualState")
+    return not waitUp or (state ~= "Spawn" and state ~= "Underground")
+end
 local sight = RaycastParams.new()
 sight.FilterType, sight.IgnoreWater = Enum.RaycastFilterType.Exclude, true
 -- Can you hit it from here? Also returns the part a bullet would hit first, which may belong to a zombie in front of it
@@ -239,10 +246,10 @@ local function headSpot(part)
     return part.Name == "Head" and part.Position + Vector3.new(0, part.Size.Y * 0.2, 0) or part.Position
 end
 -- The best zombie from a point. ahead = only close to this direction, otherwise the nearest one
-local function pick(from, range, ahead, head)
+local function pick(from, range, ahead, head, bossOnly)
     local found = {}
     for _, z in ipairs(zombies) do
-        if z.root.Parent and z.hum.Health > 0 then
+        if z.root.Parent and z.hum.Health > 0 and isUp(z) and (z.boss or not bossOnly) then
             local part = head and z.model:FindFirstChild("Head") or z.root
             local way = part.Position - from
             local away = way.Magnitude
@@ -288,14 +295,16 @@ local function aimShots(tool, shots, muzzle, misc)
     local gun = gunNumbers(tool, misc.ModuleName)
     local head = headOn and not gun.ExplosiveEnabled
     local middle = typeof(misc.MousePosition) == "Vector3" and (misc.MousePosition - from).Unit or shots[1][1]
-    if head and aimOn then -- your own shot already hits a head: leave it
+    local bossFirst = pressing and autoBoss
+    if head and aimOn and not bossFirst then -- your own shot already hits a head: leave it
         sight.FilterDescendantsInstances = { LocalPlayer.Character, workspace.CurrentCamera, workspace:FindFirstChild("ClientZombieVisuals") }
         local hit = workspace:Raycast(from, middle * aimRange, sight)
         if hit and hit.Instance.Name == "Head" and isZombie(hit.Instance:FindFirstAncestorOfClass("Model")) then return shots, misc end
     end
     local z, part
-    if aimOn then z, part = pick(from, aimRange, middle, head) end
-    if not z and pressing then z, part = pick(from, autoRange, nil, head) end
+    if bossFirst then z, part = pick(from, autoRange, nil, head, true) end
+    if not z and aimOn then z, part = pick(from, aimRange, middle, head) end
+    if not z and pressing then z, part = pick(from, autoRange, nil, head, autoBoss) end
     if not z then return shots, misc end
     local at = leadTo(from, z, part, gun)
     local dir, turned = (at - from).Unit, {}
@@ -338,6 +347,7 @@ end, "aim")
 aimBox:addSlider("Aim Width", "How far from your crosshair a zombie may be.", 2, 60, aimWidth, function(v) aimWidth = v end, { suffix = "°", flag = "aimWidth" })
 aimBox:addSlider("Aim Distance", "Farther zombies are left alone.", 20, 500, aimRange, function(v) aimRange = v end, { suffix = " studs", flag = "aimRange" })
 aimBox:addToggle("Aim for the Head", "Many guns do double damage there. Explosive guns always aim at the body.", true, function(on) headOn = on end, "aimHead")
+aimBox:addToggle("Wait Until They Stand", "Skips zombies that are still climbing out of the ground. Also for Auto Shoot.", true, function(on) waitUp = on end, "waitUp")
 local autoBox = tabAim:addGroup("Auto Shoot", true)
 local function press(signal)
     local gui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
@@ -356,7 +366,7 @@ local function checkAuto()
     local tool = autoOn and not versus and gunInHand()
     local char = tool and parts()
     local head = char and char:FindFirstChild("Head")
-    if not (head and pick(head.Position, autoRange, nil, false)) then return letGo() end
+    if not (head and pick(head.Position, autoRange, nil, false, autoBoss)) then return letGo() end
     if pressing == tool and os.clock() - pressedAt < 0.5 then return end -- again now and then, to go on after a reload
     if press("MouseButton1Down") then pressing, pressedAt = tool, os.clock() end
 end
@@ -366,6 +376,7 @@ autoBox:addToggle("Auto Shoot", "Shoots the nearest zombie you have a clear line
     needShots(on)
     if not on then letGo() end
 end, "auto")
+autoBox:addToggle("Only Bosses", "Leaves the normal zombies alone.", false, function(on) autoBoss = on end, "autoBoss")
 autoBox:addSlider("Distance", "Shoots at zombies closer than this.", 10, 300, autoRange, function(v) autoRange = v end, { suffix = " studs", flag = "autoRange" })
 UI:onUnload(letGo)
 
@@ -464,6 +475,132 @@ UI:loop(0.5, function()
         boss = boss and ("%s of %s"):format(short(boss.hum.Health), short(boss.hum.MaxHealth)) or "-",
     })
 end)
+
+-- === SAFE SPOT ===
+-- A real ledge of the map, too high for zombies. Not an invisible floor: the server puts you down when nothing is under you
+local LEDGE_NEAR, LEDGE_LOW, LEDGE_HIGH = 90, 9, 24
+local solid = RaycastParams.new()
+solid.FilterType, solid.IgnoreWater, solid.RespectCanCollide = Enum.RaycastFilterType.Exclude, true, true
+local function findLedge(root)
+    local skip = { workspace.CurrentCamera }
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr.Character then table.insert(skip, plr.Character) end
+    end
+    for _, z in ipairs(zombies) do table.insert(skip, z.model) end
+    for _, name in ipairs({ "ClientZombieVisuals", "ClientZombieProjectiles", "ClientZombieEffects", "ActiveAbilities" }) do
+        local folder = workspace:FindFirstChild(name)
+        if folder then table.insert(skip, folder) end
+    end
+    solid.FilterDescendantsInstances = skip
+    local ground = workspace:Raycast(root.Position, Vector3.new(0, -60, 0), solid)
+    if not ground then return nil end
+    local floor = ground.Position.Y
+    -- the roof is the height most of the room has: right above you could be a door frame
+    local count, top, most = {}, floor + 60, 0
+    for dx = -48, 48, 12 do
+        for dz = -48, 48, 12 do
+            local at = Vector3.new(root.Position.X + dx, floor + 3, root.Position.Z + dz)
+            if workspace:Raycast(at, Vector3.new(0, -6, 0), solid) then -- inside the map
+                local over = workspace:Raycast(at, Vector3.new(0, 200, 0), solid)
+                local y = over and math.floor(over.Position.Y) or floor + 61
+                count[y] = (count[y] or 0) + 1
+                if count[y] > most then top, most = y - 1, count[y] end
+            end
+        end
+    end
+    local function down(x, z) return workspace:Raycast(Vector3.new(x, top, z), Vector3.new(0, floor - top, 0), solid) end
+    local found = {}
+    for dx = -LEDGE_NEAR, LEDGE_NEAR, 4 do
+        for dz = -LEDGE_NEAR, LEDGE_NEAR, 4 do
+            local x, z = root.Position.X + dx, root.Position.Z + dz
+            local hit = down(x, z)
+            local high = hit and hit.Position.Y - floor or 0
+            if high >= LEDGE_LOW and high <= LEDGE_HIGH and hit.Normal.Y > 0.9 and top - hit.Position.Y > 6 then
+                local far = math.sqrt(dx * dx + dz * dz)
+                table.insert(found, { at = hit.Position, score = far + (high < 12 and 60 or 0) })
+            end
+        end
+    end
+    table.sort(found, function(a, b) return a.score < b.score end)
+    local best, bestScore
+    for i = 1, math.min(#found, 40) do
+        local at, firm, open = found[i].at, 0, 0
+        local over = workspace:Raycast(at + Vector3.new(0, 0.2, 0), Vector3.new(0, 6, 0), solid)
+        for _, way in ipairs({ Vector3.xAxis, -Vector3.xAxis, Vector3.zAxis, -Vector3.zAxis }) do
+            local side = down(at.X + way.X, at.Z + way.Z)
+            if side and math.abs(side.Position.Y - at.Y) < 0.6 then firm += 1 end
+            -- can you see the ground from there? Bullets don't go through walls
+            for _, far in ipairs({ 15, 35 }) do
+                local eye = at + Vector3.new(0, 4, 0)
+                local spot = Vector3.new(at.X + way.X * far, floor + 3, at.Z + way.Z * far)
+                if not workspace:Raycast(eye, spot - eye, solid) then open += 1 end
+            end
+        end
+        if not over and firm >= 2 and open >= 2 then
+            local score = found[i].score - open * 6
+            if not best or score < bestScore then best, bestScore = at, score end
+        end
+    end
+    return best
+end
+local hide = tabMove:addGroup("Safe Spot", true)
+local safe, ready = nil, false -- safe: { root, spot, back, moving }
+local function safeOff(why)
+    safe = nil
+    UI:setFlag("safeSpot", false)
+    if why then UI:notify("Safe Spot is off", why, "info", 6) end
+end
+local function glide(mine, to) -- not in one jump
+    local root = mine.root
+    local from, began = root.CFrame, os.clock()
+    local time = math.clamp((to - from.Position).Magnitude / 60, 0.3, 2)
+    while safe == mine and root.Parent and UI:isAlive() do
+        local part = math.min((os.clock() - began) / time, 1)
+        root.CFrame = CFrame.new(from.Position:Lerp(to, part)) * from.Rotation
+        root.AssemblyLinearVelocity = Vector3.zero
+        if part >= 1 then break end
+        RunService.Heartbeat:Wait()
+    end
+end
+local function goBack()
+    local was = safe
+    safe = nil
+    local _, _, root = parts()
+    if was and root and root == was.root then
+        root.CFrame = was.back
+        root.AssemblyLinearVelocity = Vector3.zero
+    end
+end
+hide:addToggle("Safe Spot", "Puts you on a high ledge where zombies can't reach you. Off puts you back.", false, function(on)
+    if not on then return goBack() end
+    if safe then return end
+    if not ready then return end -- a saved setting: never move you by itself at the start
+    task.defer(function()
+        local _, hum, root = parts()
+        if not root then return safeOff("Wait until you are in a match.") end
+        if versus then return safeOff("It is for zombies, not for matches against people.") end
+        local ledge = findLedge(root)
+        if not ledge then return safeOff("There is no good ledge near you. Try another part of the map.") end
+        local legs = hum.HipHeight + root.Size.Y / 2 + (hum.RigType == Enum.HumanoidRigType.R6 and 2 or 0)
+        local mine = { root = root, spot = ledge + Vector3.new(0, legs + 0.1, 0), back = root.CFrame, moving = true }
+        safe = mine
+        glide(mine, mine.spot)
+        mine.moving = false
+    end)
+end, "safeSpot")
+hide:addLabel("Bosses that shoot or throw can still hit you. The server can see that you moved, so this is easier to notice than the rest.")
+UI:track(RunService.Heartbeat:Connect(function()
+    if not safe or safe.moving then return end
+    local _, _, root = parts()
+    if root ~= safe.root then return safeOff("You died or got a new character.") end
+    local off = root.Position - safe.spot
+    if off.Y < -5 then return safeOff("The game or a hit put you down.") end -- don't fight it
+    if Vector3.new(off.X, 0, off.Z).Magnitude > 1.2 then -- so you don't walk off
+        root.CFrame = CFrame.new(safe.spot.X, root.Position.Y, safe.spot.Z) * root.CFrame.Rotation
+        root.AssemblyLinearVelocity = Vector3.zero
+    end
+end))
+UI:onUnload(goBack)
 
 -- === MOVEMENT AND CAMERA ===
 local walk = tabMove:addGroup("Walk Speed", true)
@@ -571,4 +708,6 @@ end)
 
 tabSettings:addSettingsPreset()
 UI:applyAutoLoad()
+if UI:getFlag("safeSpot") then UI:setFlag("safeSpot", false) end
+ready = true
 return UI
