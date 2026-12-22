@@ -16,7 +16,7 @@ local env = (type(getgenv) == "function" and getgenv()) or _G
 local UI = CoolGUI.new({
     title        = "Universal Hub",
     subtitle     = "Any game",
-    version      = "v1.4",
+    version      = "v1.5",
     glyph        = "U",
     configFolder = "UniversalHub",
     perPlace     = true, -- a speed that is fine in one game can get you kicked in another
@@ -587,7 +587,7 @@ local joinedAt = os.clock()
 local function connectionLost()
     local code = GuiService:GetErrorCode()
     -- Not for a failed hop (you are still in the game), or when you started playing somewhere else
-    if code == Enum.ConnectionError.OK or code.Name:find("^Teleport") or code.Name:find("Duplicate") then return end
+    if code == Enum.ConnectionError.OK or code.Name:find("^Teleport") or code.Name:find("Duplicate") or code.Name:find("Evicted") then return end
     if rejoining or not rejoinOn then return end
     rejoining = true
     -- Kicked right after joining: wait longer, so it doesn't join and get kicked over and over
