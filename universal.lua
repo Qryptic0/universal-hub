@@ -18,7 +18,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Universal Hub",
     subtitle     = "Any game",
-    version      = "v1.11",
+    version      = "v1.12",
     glyph        = "U",
     configFolder = "UniversalHub",
     perPlace     = true, -- a speed that is fine in one game can get you kicked in another
@@ -1200,7 +1200,8 @@ make:addCopyRow("Copy Line for hub.lua", "Paste it into the list of games when y
 -- === RECORD ACTIONS ===
 -- Notes which remotes the game uses while you play, and what it sends with them. Only listens: every call goes through unchanged.
 do
-    local MAX_SECONDS, MAX_REMOTES, MAX_EXAMPLES, MAX_KEPT = 120, 60, 4, 6
+    local MAX_SECONDS, MAX_ENTRIES, MAX_EXAMPLES, MAX_KEPT = 120, 80, 4, 6
+    local MAX_COMMANDS = 25 -- per remote
     local recordings, current, queue = {}, nil, {}
 
     -- Runs inside the game's own call, so it only copies. A table could change right after the call.
@@ -1326,7 +1327,7 @@ do
     local function note(rec, key, title, at)
         local entry = rec.seen[key]
         if not entry then
-            if #rec.list >= MAX_REMOTES then return nil end
+            if #rec.list >= MAX_ENTRIES then return nil end
             entry = { title = title(), first = at - rec.from, count = 0, examples = {}, known = {} }
             rec.seen[key] = entry
             table.insert(rec.list, entry)
@@ -1334,13 +1335,28 @@ do
         entry.count += 1
         return entry
     end
+    -- Many games send everything through one remote and say what they want in the first word, like { "Claim", "Quest1" }.
+    -- Each of those counts by itself, or the one you did gets lost between the ones the game sends all the time.
+    local function keyOf(rec, call)
+        local first = call.args[1]
+        if typeof(first) == "table" then first = first[1] end
+        if type(first) ~= "string" or #first > 40 or not first:find("^[%a_][%w_ %-]*$") then return call.remote end
+        local words = rec.words[call.remote] or { n = 0 }
+        rec.words[call.remote] = words
+        if not words[first] then
+            if words.n >= MAX_COMMANDS then return call.remote end
+            words.n += 1
+            words[first] = {} -- stands for this remote with this word
+        end
+        return words[first]
+    end
     local function drain()
         local rec, calls = current, queue
         if #calls == 0 then return end
         queue = {}
         if not rec then return end
         for _, call in ipairs(calls) do
-            local entry = note(rec, call.remote, function() return pathOf(call.remote) .. ":" .. call.method end, call.at)
+            local entry = note(rec, keyOf(rec, call), function() return pathOf(call.remote) .. ":" .. call.method end, call.at)
             if entry and #entry.examples < MAX_EXAMPLES and entry.count <= 200 then
                 local args = {}
                 for i = 1, call.args.n do args[i] = show(call.args[i], 1) end
@@ -1353,6 +1369,10 @@ do
         end
     end
 
+    local function secondsOf(rec) return math.max((rec.to or os.clock()) - rec.from, 1) end
+    local function isOften(entry, seconds) return entry.count >= 10 and entry.count / seconds >= 1 end
+    local function times(n) return n == 1 and "1 time" or n .. " times" end
+
     function describeRecordings()
         drain()
         local all = table.clone(recordings)
@@ -1360,17 +1380,40 @@ do
         local out = {}
         for _, rec in ipairs(all) do
             if #rec.list > 0 then
-                local seconds = math.max((rec.to or os.clock()) - rec.from, 1)
+                local seconds = secondsOf(rec)
                 local lines = { ("### Recorded while I did this: %s (%d seconds)"):format(rec.name, seconds) }
                 for _, entry in ipairs(rec.list) do
-                    local often = entry.count >= 10 and entry.count / seconds >= 1
-                    table.insert(lines, ("- After %.1f s, %d time%s%s: %s"):format(entry.first, entry.count, entry.count == 1 and "" or "s",
-                        often and " (all the time, so probably not my action)" or "", entry.title .. (entry.examples[1] or "")))
+                    table.insert(lines, ("- After %.1f s, %s%s: %s"):format(entry.first, times(entry.count),
+                        isOften(entry, seconds) and " (all the time, so probably not my action)" or "", entry.title .. (entry.examples[1] or "")))
                     for i = 2, #entry.examples do table.insert(lines, "  - also with " .. entry.examples[i]) end
                 end
                 table.insert(out, table.concat(lines, "\n"))
             end
         end
+        return table.concat(out, "\n\n")
+    end
+
+    -- The last recording, or the one that is running, to read in the hub
+    local view = { shown = false }
+    local function readable()
+        local rec = current or recordings[#recordings]
+        if not rec then return "Nothing recorded yet." end
+        drain()
+        local seconds = secondsOf(rec)
+        local mine, noise = {}, {}
+        for _, entry in ipairs(rec.list) do
+            local often = isOften(entry, seconds)
+            local lines = { ("%s, first after %.1f s\n%s"):format(times(entry.count), entry.first, entry.title .. (entry.examples[1] or "")) }
+            for i = 2, often and 1 or #entry.examples do table.insert(lines, "also with " .. entry.examples[i]) end
+            table.insert(often and noise or mine, table.concat(lines, "\n"))
+        end
+        local function part(title, list)
+            local extra = #list - 20
+            local text = table.concat(list, "\n\n", 1, math.min(#list, 20))
+            return title .. "\n\n" .. (#list == 0 and "Nothing." or text) .. (extra > 0 and ("\n\n...and %d more. Copy Prompt has them all."):format(extra) or "")
+        end
+        local out = { ("%s (%d seconds%s)"):format(rec.name, seconds, rec == current and ", still recording" or ""), part("PROBABLY YOU", mine) }
+        if #noise > 0 then table.insert(out, part("SENT ALL THE TIME, PROBABLY NOT YOU", noise)) end
         return table.concat(out, "\n\n")
     end
 
@@ -1385,12 +1428,13 @@ do
         drain()
         rec.to, current = os.clock(), nil
         UI:setStatus("Ready")
+        task.defer(function() if view.shown and UI:isAlive() then view.draw() end end)
         if #rec.list == 0 then
             return UI:notify("Nothing recorded", "The game sent nothing this recorder can see. Try again and do the action while it records.", "warning")
         end
         table.insert(recordings, rec)
         if #recordings > MAX_KEPT then table.remove(recordings, 1) end
-        UI:notify("Recorded", ("%d different things. Copy Prompt includes them now."):format(#rec.list), "success")
+        UI:notify("Recorded", ("%d different things. Press Show to read them. Copy Prompt includes them too."):format(#rec.list), "success")
     end
     switch = group:addToggle("Record", "Stops by itself after 2 minutes.", false, function(on)
         if not on then return finish() end
@@ -1402,10 +1446,22 @@ do
             return
         end
         local name = oneLine(hidePeople(doing.get():match("^%s*(.-)%s*$")), 80)
-        current = { name = name ~= "" and name or "played normally", from = os.clock(), list = {}, seen = {} }
+        current = { name = name ~= "" and name or "played normally", from = os.clock(), list = {}, seen = {}, words = {} }
+        if view.shown then view.draw() end
     end)
+    local showBtn
+    showBtn = group:addButton("Show Recording", "Lists what the last recording found. Reading a message is safe, sending it yourself may not be.", "Show", function()
+        view.shown = not view.shown
+        showBtn.Text = view.shown and "Hide" or "Show"
+        view.label.Parent.Visible = view.shown
+        if view.shown then view.draw() end
+    end)
+    view.label = group:addLabel("")
+    view.label.Parent.Visible = false
+    function view.draw() view.label.Text = readable() end
     group:addButton("Forget Recordings", "Removes them from the prompt.", "Forget", function()
         table.clear(recordings)
+        if view.shown then view.draw() end
         UI:notify("Forgotten", "The prompt has no recordings now.", "info")
     end)
     UI:track(RunService.Heartbeat:Connect(drain))
@@ -1418,6 +1474,7 @@ do
         if not current then return end
         if os.clock() - current.from >= MAX_SECONDS then return switch.setAndApply(false) end
         UI:setStatus(("Recording: %d found"):format(#current.list))
+        if view.shown then view.draw() end
     end)
     UI:onUnload(stopListening)
 end
