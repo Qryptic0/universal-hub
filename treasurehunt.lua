@@ -35,7 +35,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Treasure Hunt",
     subtitle     = "Digs, sells and rebirths for you",
-    version      = "v1.9",
+    version      = "v1.10",
     glyph        = "T",
     theme        = "obsidian",
     configFolder = "TreasureHuntSimulator",
@@ -1182,6 +1182,16 @@ UI:loop(1, function()
 end)
 
 -- === CRATES ===
+function zone.handlers(event) -- the game's own, not ours
+    local found = {}
+    pcall(function()
+        for _, c in ipairs(getconnections(Events[event].OnClientEvent)) do
+            local ok, src = pcall(function() return debug.info(c.Function, "s") end)
+            if ok and tostring(src):find("ClientScripts.Main", 1, true) then table.insert(found, c) end
+        end
+    end)
+    return found
+end
 local CRATES = { -- where the server's list has the number you own
     { "Tier4", 19 }, { "Tier5", 20 }, { "Tier6", 21 }, { "Tier4Hat", 25 }, { "Tier5Hat", 26 }, { "Tier6Hat", 27 },
     { "Tier1", 16 }, { "Tier2", 17 }, { "Tier3", 18 }, { "Tier1Hat", 22 }, { "Tier2Hat", 23 }, { "Tier3Hat", 24 },
@@ -1318,20 +1328,10 @@ do
     -- your own screen, so they rest while the hub opens crates, and the menu is drawn once per batch.
     local calm = { list = {}, last = 0 }
     do
-        local function handlers(event) -- the game's own, not ours
-            local found = {}
-            pcall(function()
-                for _, c in ipairs(getconnections(Events[event].OnClientEvent)) do
-                    local ok, src = pcall(function() return debug.info(c.Function, "s") end)
-                    if ok and tostring(src):find("ClientScripts.Main", 1, true) then table.insert(found, c) end
-                end
-            end)
-            return found
-        end
         function calm.start() -- true when it worked
             calm.stop()
             if not on.skipSpin then return false end
-            local spin, menu = handlers("ReceiveOpenCrate"), handlers("UpdateStats")
+            local spin, menu = zone.handlers("ReceiveOpenCrate"), zone.handlers("UpdateStats")
             for _, c in ipairs(spin) do if pcall(function() c:Disable() end) then table.insert(calm.list, c) end end
             for _, c in ipairs(menu) do if pcall(function() c:Disable() end) then table.insert(calm.list, c) end end
             calm.menu = menu
@@ -1749,42 +1749,133 @@ UI:onUnload(function()
     stopFlying()
 end)
 
--- === TOOLS ===
-local tools = tabTools:addGroup("Tools", true)
-local reload = false
-toggle(tools, "Anti-AFK", "Roblox disconnects you after 20 minutes without a key press. This stops that.", "antiAfk", true)
-UI:track(LocalPlayer.Idled:Connect(function()
-    if not on.antiAfk then return end
-    local vu = game:GetService("VirtualUser")
-    vu:CaptureController()
-    vu:ClickButton2(Vector2.new())
-end))
-tools:addToggle("Start Again After a Hop", "Turn on if this hub is not in your executor's AutoExec folder.", false, function(v) reload = v end, "reload")
-local function travel(how, opts)
-    local ok, src = pcall(download, HOP_URL)
-    local fn = ok and loadstring(src)
-    if not fn then return UI:notify("Could not hop", "The hop helper did not download. Try again.", "danger") end
-    opts.autoExecUrl = reload and HUB_URL or nil
-    UI:notify("Leaving", how == "rejoin" and "Joining this server again..." or "Looking for a server...", "info")
-    local went, why = fn()[how](opts)
-    if not went then UI:notify("Could not hop", tostring(why), "danger") end
-end
-tools:addButtonRow("Join Another Server", "Quiet has the fewest players, so more sand and chests for you.", {
-    { text = "Quiet", style = "accent", callback = function() travel("hop", { sort = "smallest" }) end },
-    { text = "Random", callback = function() travel("hop", { sort = "random" }) end },
-})
-tools:addButton("Join This Server Again", "Fixes most stuck games.", "Rejoin", function() travel("rejoin", {}) end)
-tools:addButton("Default Hub", "Opens next to this one: auto-rejoin, staff alerts, FPS limit and more.", "Open", function()
-    if shared then
-        local went, why = shared.openDefault()
-        if not went then UI:notify("Could not open", "The default hub " .. why, "danger") end
-        return
+-- === PERFORMANCE ===
+;(function() -- a function of its own: one script can only have 200 locals
+    local perf = tabTools:addGroup("Performance", true)
+    toggle(perf, "Calm Menu", "While the hub works, the game's menu updates every 5 seconds, not after every chest.", "calmMenu", true)
+    toggle(perf, "Fewer Effects", "Turns off particles, shadows and the coin popups.", "fewEffects")
+    toggle(perf, "Limit Frames When Away", "30 frames a second while you are in another window. Saves power.", "awayCap")
+
+    -- The game draws its whole menu again after every chest: that took a quarter of the frames
+    local resting = {}
+    local function rest(event, yes)
+        if yes then
+            local list = zone.handlers(event) -- asked again each time: a respawn makes new ones
+            for _, c in ipairs(list) do pcall(function() c:Disable() end) end
+            resting[event] = list
+        elseif resting[event] then
+            for _, c in ipairs(resting[event]) do pcall(function() c:Enable() end) end
+            resting[event] = nil
+        end
     end
-    local ok, src = pcall(function() return game:HttpGet(DEFAULT_HUB, true) end)
-    local fn = ok and loadstring(src, "=Universal Hub")
-    if not fn then return UI:notify("Could not open", "The default hub did not download. Try again.", "danger") end
-    fn()
-end)
+    local drawn = 0
+    UI:loop(1, function()
+        local working = busy() or on.buyCrates or on.openCrates
+        local before = resting.UpdateStats
+        rest("UpdateStats", on.calmMenu and working)
+        if on.calmMenu and working and os.clock() - drawn >= 5 or before and not resting.UpdateStats then
+            drawn = os.clock()
+            for _, c in ipairs(resting.UpdateStats or before) do pcall(function() c:Fire() end) end
+        end
+        rest("MoneyEarned", on.fewEffects)
+        rest("RubiesEarned", on.fewEffects)
+    end)
+
+    local Lighting = game:GetService("Lighting")
+    local kinds = { ParticleEmitter = true, Fire = true, Smoke = true, Trail = true }
+    local off, shadows = setmetatable({}, { __mode = "k" }), nil
+    local function hush(obj)
+        if kinds[obj.ClassName] and obj.Enabled then
+            obj.Enabled = false
+            off[obj] = true
+        end
+    end
+    local function effects(yes)
+        if yes and shadows == nil then
+            shadows = Lighting.GlobalShadows
+            Lighting.GlobalShadows = false
+            for i, obj in ipairs(workspace:GetDescendants()) do
+                if i % 5000 == 0 then task.wait() end
+                if not on.fewEffects then return end
+                hush(obj)
+            end
+        elseif not yes and shadows ~= nil then
+            Lighting.GlobalShadows, shadows = shadows, nil
+            for obj in pairs(off) do pcall(function() obj.Enabled = true end) end
+            table.clear(off)
+        end
+    end
+    UI:loop(0.5, function() effects(on.fewEffects) end)
+    UI:track(workspace.DescendantAdded:Connect(function(obj) if on.fewEffects then hush(obj) end end))
+
+    local Input = game:GetService("UserInputService")
+    local setCap, getCap = setfpscap, getfpscap
+    local away, oldCap = false, nil
+    local function cap()
+        if not setCap then return end
+        if on.awayCap and away then
+            if oldCap then return end
+            oldCap = getCap and tonumber(getCap()) or 60
+            setCap(30)
+        elseif oldCap then
+            setCap(oldCap)
+            oldCap = nil
+        end
+    end
+    UI:track(Input.WindowFocusReleased:Connect(function() away = true cap() end))
+    UI:track(Input.WindowFocused:Connect(function() away = false cap() end))
+    UI:loop(1, cap)
+
+    UI:onUnload(function() -- everything back the way the game had it
+        on.fewEffects, away = false, false
+        cap()
+        effects(false)
+        for event in pairs(table.clone(resting)) do
+            local list = resting[event]
+            rest(event, false)
+            if event == "UpdateStats" then for _, c in ipairs(list) do pcall(function() c:Fire() end) end end
+        end
+    end)
+end)()
+
+-- === TOOLS ===
+;(function()
+    local tools = tabTools:addGroup("Tools", true)
+    local reload = false
+    toggle(tools, "Anti-AFK", "Roblox disconnects you after 20 minutes without a key press. This stops that.", "antiAfk", true)
+    UI:track(LocalPlayer.Idled:Connect(function()
+        if not on.antiAfk then return end
+        local vu = game:GetService("VirtualUser")
+        vu:CaptureController()
+        vu:ClickButton2(Vector2.new())
+    end))
+    tools:addToggle("Start Again After a Hop", "Turn on if this hub is not in your executor's AutoExec folder.", false, function(v) reload = v end, "reload")
+    local function travel(how, opts)
+        local ok, src = pcall(download, HOP_URL)
+        local fn = ok and loadstring(src)
+        if not fn then return UI:notify("Could not hop", "The hop helper did not download. Try again.", "danger") end
+        opts.autoExecUrl = reload and HUB_URL or nil
+        UI:notify("Leaving", how == "rejoin" and "Joining this server again..." or "Looking for a server...", "info")
+        local went, why = fn()[how](opts)
+        if not went then UI:notify("Could not hop", tostring(why), "danger") end
+    end
+    tools:addButtonRow("Join Another Server", "Quiet has the fewest players, so more sand and chests for you.", {
+        { text = "Quiet", style = "accent", callback = function() travel("hop", { sort = "smallest" }) end },
+        { text = "Random", callback = function() travel("hop", { sort = "random" }) end },
+    })
+    tools:addButton("Join This Server Again", "Fixes most stuck games.", "Rejoin", function() travel("rejoin", {}) end)
+    tools:addButton("Default Hub", "Opens next to this one: auto-rejoin, staff alerts, FPS limit and more.", "Open", function()
+        if shared then
+            local went, why = shared.openDefault()
+            if not went then UI:notify("Could not open", "The default hub " .. why, "danger") end
+            return
+        end
+        local ok, src = pcall(function() return game:HttpGet(DEFAULT_HUB, true) end)
+        local fn = ok and loadstring(src, "=Universal Hub")
+        if not fn then return UI:notify("Could not open", "The default hub did not download. Try again.", "danger") end
+        fn()
+    end)
+end)()
 
 tabSettings:addSettingsPreset()
 UI:applyAutoLoad()
