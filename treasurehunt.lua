@@ -35,7 +35,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Treasure Hunt",
     subtitle     = "Digs, sells and rebirths for you",
-    version      = "v1.11",
+    version      = "v1.12",
     glyph        = "T",
     theme        = "obsidian",
     configFolder = "TreasureHuntSimulator",
@@ -181,7 +181,7 @@ end
 
 -- Which places are known: a block is there, or it was dug out. The game names both after their position.
 local known, gone, chests = {}, {}, {}
-local sent = setmetatable({}, { __mode = "k" }) -- the blocks the farm has hit
+local sent = {} -- the blocks the farm has hit. Not a weak table: Roblox drops objects from those while they still exist
 local chestsOpened = 0
 local function placeOf(name) -- "12, -8.5, 30" back to a position
     local x, y, z = name:match("^(.-), (.-), (.-)$")
@@ -202,7 +202,7 @@ if ready then
     end))
     UI:track(Sand.ChildRemoved:Connect(function(b)
         if chests[b] and sent[b] then chestsOpened += 1 end
-        chests[b] = nil
+        chests[b], sent[b] = nil, nil
         if not gone[b.Name] then known[b.Name] = nil end
     end))
     UI:track(Gone.ChildAdded:Connect(function(v) known[v.Name], gone[v.Name] = true, placeOf(v.Name) end))
@@ -646,7 +646,7 @@ local function hit(tool, b)
     s.total, s.since = (s.total or 0) + 1, s.since or { t, health.Value }
     tool.RemoteClick:FireServer(b)
 end
-local ignore = setmetatable({}, { __mode = "k" }) -- chests that don't take hits
+local ignore = {} -- chests that don't take hits
 local function chestTime(b) -- seconds to open it, nil to leave it alone
     if (ignore[b] or 0) > os.clock() then return nil end
     local rest, h = left(b)
@@ -749,7 +749,7 @@ local function inColumn(p, mine) -- inside the area, looking from above
     return c and (Vector3.new(p.X - c.X, 0, p.Z - c.Z)).Magnitude <= zone.size or false
 end
 local function depths() -- highest and lowest Y of the area
-    if zone.over then return 3.6 - zone.over.from, -math.huge end
+    if zone.over then return 3.6 - zone.over.from, zone.over.bottom or -math.huge end
     local top, bottom = 3.5 - math.min(zone.from, zone.to), 3.5 - math.max(zone.from, zone.to)
     if math.max(zone.from, zone.to) >= NO_LIMIT then bottom = -math.huge end
     return top + 0.1, bottom - 0.1
@@ -1005,7 +1005,7 @@ function zone.plan()
         if unlocked(mine) then
             local from = low[mine] or surface(mine)
             for _, band in ipairs(zone.bands) do
-                local y = math.min(from.Y, 3.5 - band[1] * 6)
+                local y = 3.5 - band[1] * 6 -- a hole that goes deeper is fine: it stays where the sand is soft
                 local sec, at = 0, from.Y
                 while at > y and sec < time do
                     sec += downTime(at, mine) * 10
@@ -1018,6 +1018,23 @@ function zone.plan()
                     best, score = { mine = mine, from = band[1] * 6, hole = low[mine], collapse = collapsed, dive = sec, floor = power >= 10000 and rate / 60 * 0.7 or 0 }, total
                 end
             end
+        end
+    end
+    if best then -- not into sand that takes more hits: 30,000 studs down it gets five times as hard
+        local y = 3.5 - best.from
+        local hits = math.ceil(sandHealth(y, best.mine) / power)
+        best.bottom = LOWEST + 100
+        for _, row in ipairs(HEALTH) do
+            if math.ceil(row[2] * best.mine.hard / power) > hits and row[1] * 6 > best.from then break end
+            best.limit = row[1]
+        end
+        if best.limit then best.bottom = math.max(best.bottom, 3.4 - best.limit * 6) end
+        if best.hole and best.hole.Y < best.bottom then -- somebody dug deeper than that
+            best.hole = nil
+            for name, p in pairs(gone) do
+                if p ~= true and badHole[name] ~= collapsed and p.Y >= best.bottom and mineAt(p) == best.mine and (not best.hole or p.Y < best.hole.Y) then best.hole = p end
+            end
+            if not best.hole then best.dive = math.huge end -- from the top, so chests on the way count
         end
     end
     return best
@@ -1786,9 +1803,52 @@ end)
             Lighting.ClockTime = 0
         end
     end))
+
+    -- Some layers are neon, which glows however dark the world is. Chests keep their colors.
+    local real = {}
+    local dimmed -- how much, nil when the blocks are as the game made them
+    local function restore(b)
+        local was = real[b]
+        if was then b.Color, b.Material, real[b] = was[1], was[2], nil end
+    end
+    local function dim(b, part)
+        if not b:IsA("BasePart") then return end
+        if b:FindFirstChild("Reward") then return restore(b) end
+        local was = real[b]
+        if not was then
+            was = { b.Color, b.Material }
+            real[b] = was
+            if was[2] == Enum.Material.Neon then b.Material = Enum.Material.Sand end
+        end
+        local c = was[1]
+        b.Color = Color3.new(c.R * part, c.G * part, c.B * part)
+    end
+    local function dimAll()
+        local want = on.darkMode and 1 - 0.8 * much / 100 or nil
+        if want == dimmed or not Sand then return end
+        dimmed = want
+        for i, b in ipairs(Sand:GetChildren()) do
+            if i % 1500 == 0 then
+                task.wait()
+                if dimmed ~= want then return end
+            end
+            if want then dim(b, want) else restore(b) end
+        end
+    end
+    UI:loop(0.25, function() dimAll() end)
+    if Sand then
+        UI:track(Sand.ChildAdded:Connect(function(b)
+            if not dimmed then return end
+            dim(b, dimmed)
+            task.defer(function() if dimmed and b.Parent == Sand then dim(b, dimmed) end end) -- by now it is clear whether it is a chest
+        end))
+        UI:track(Sand.ChildRemoved:Connect(function(b) real[b] = nil end))
+    end
     UI:onUnload(function()
         on.darkMode = false
         apply()
+        dimmed = nil
+        for b in pairs(table.clone(real)) do pcall(restore, b) end
     end)
 end)()
 
@@ -1826,7 +1886,7 @@ end)()
 
     local Lighting = game:GetService("Lighting")
     local kinds = { ParticleEmitter = true, Fire = true, Smoke = true, Trail = true }
-    local off, shadows = setmetatable({}, { __mode = "k" }), nil
+    local off, shadows = {}, nil
     local function hush(obj)
         if kinds[obj.ClassName] and obj.Enabled then
             obj.Enabled = false
@@ -1849,6 +1909,9 @@ end)()
         end
     end
     UI:loop(0.5, function() effects(on.fewEffects) end)
+    UI:loop(20, function() -- forgets what is gone
+        for obj in pairs(table.clone(off)) do if not obj:IsDescendantOf(workspace) then off[obj] = nil end end
+    end)
     UI:track(workspace.DescendantAdded:Connect(function(obj) if on.fewEffects then hush(obj) end end))
 
     local Input = game:GetService("UserInputService")
