@@ -35,7 +35,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Treasure Hunt",
     subtitle     = "Digs, sells and rebirths for you",
-    version      = "v1.10",
+    version      = "v1.11",
     glyph        = "T",
     theme        = "obsidian",
     configFolder = "TreasureHuntSimulator",
@@ -1748,6 +1748,49 @@ UI:onUnload(function()
     flyOn = false
     stopFlying()
 end)
+
+-- === DARK MODE ===
+;(function()
+    local Lighting = game:GetService("Lighting")
+    local look = tabTools:addGroup("Looks", true)
+    local much = 60
+    toggle(look, "Dark Mode", "Makes the game world night. Only on your screen.", "darkMode")
+    look:addSlider("Darkness", "Lower it if you can't see the sand.", 10, 100, much, function(v) much = v end, { step = 5, suffix = "%", flag = "darkness" })
+
+    local function dark() -- what the world looks like at this darkness
+        local light = 1 - much / 100
+        local function grey(from, to) return Color3.new(from + (to - from) * light, from + (to - from) * light, from * 1.4 + (to - from) * light) end
+        return { Brightness = 0.1 + 1.2 * light, Ambient = grey(0.05, 0.4), OutdoorAmbient = grey(0.04, 0.45), FogColor = grey(0.02, 0.15) }
+    end
+    local game_, ours = nil, {} -- the game's own values, and what was set last
+    local clockNow
+    local function apply()
+        if on.darkMode then
+            game_ = game_ or {}
+            for name, v in pairs(dark()) do
+                local now = Lighting[name]
+                if ours[name] == nil or now ~= ours[name] then game_[name] = now end -- the game changed it: that is what comes back later
+                Lighting[name] = v
+                ours[name] = Lighting[name] -- read back: Roblox rounds it
+            end
+        elseif game_ then
+            for name, v in pairs(game_) do Lighting[name] = v end
+            if clockNow then Lighting.ClockTime = clockNow end
+            game_, ours, clockNow = nil, {}, nil
+        end
+    end
+    UI:loop(0.25, apply)
+    UI:track(RunService.RenderStepped:Connect(function() -- the server moves the sun all the time
+        if on.darkMode and Lighting.ClockTime ~= 0 then
+            clockNow = Lighting.ClockTime
+            Lighting.ClockTime = 0
+        end
+    end))
+    UI:onUnload(function()
+        on.darkMode = false
+        apply()
+    end)
+end)()
 
 -- === PERFORMANCE ===
 ;(function() -- a function of its own: one script can only have 200 locals
