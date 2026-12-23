@@ -35,7 +35,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Treasure Hunt",
     subtitle     = "Digs, sells and rebirths for you",
-    version      = "v1.4",
+    version      = "v1.5",
     glyph        = "T",
     theme        = "obsidian",
     configFolder = "TreasureHuntSimulator",
@@ -45,6 +45,7 @@ local catMain, catWorld, catMisc = UI:addCategory("Main"), UI:addCategory("World
 local tabFarm = UI:addTab("Farm", catMain, { icon = "coin" })
 local tabSpend = UI:addTab("Rebirth and Shop", catMain, { icon = "chart" })
 local tabCrates = UI:addTab("Crates", catMain, { icon = "box" })
+local tabStats = UI:addTab("Stats", catMain, { icon = "list" })
 local tabChests = UI:addTab("See Chests", catWorld, { icon = "eye" })
 local tabMove = UI:addTab("Movement", catWorld, { icon = "map" })
 local tabTools = UI:addTab("Tools", catMisc, { icon = "sliders" })
@@ -180,6 +181,8 @@ end
 
 -- Which places are known: a block is there, or it was dug out. The game names both after their position.
 local known, gone, chests = {}, {}, {}
+local sent = setmetatable({}, { __mode = "k" }) -- the blocks the farm has hit
+local chestsOpened = 0
 local function placeOf(name) -- "12, -8.5, 30" back to a position
     local x, y, z = name:match("^(.-), (.-), (.-)$")
     x, y, z = tonumber(x), tonumber(y), tonumber(z)
@@ -198,6 +201,7 @@ if ready then
         task.defer(function() if b.Parent == Sand then addBlock(b) end end)
     end))
     UI:track(Sand.ChildRemoved:Connect(function(b)
+        if chests[b] and sent[b] then chestsOpened += 1 end
         chests[b] = nil
         if not gone[b.Name] then known[b.Name] = nil end
     end))
@@ -257,7 +261,6 @@ end
 local function config(tool, name) return value(tool:FindFirstChild("Configurations"), name) end
 
 -- Damage that is on its way: the server answers a moment later, and a second hit on a finished block is a wasted one
-local sent = setmetatable({}, { __mode = "k" })
 local power = 1 -- what one hit takes right now
 local seenBonus
 local function left(b)
@@ -1118,11 +1121,12 @@ toggle(crates, "Open the Ones I Have", "Opens every crate you already own, one b
 local crateInfo = crates:addStatGrid({
     { id = "rubies", label = "Rubies", value = "-" }, { id = "own", label = "Unopened crates", value = "-" }, { id = "opened", label = "Opened now", value = "0" },
 }, 3)
-local opened, lastPrize = 0, nil
+local opened, lastPrize, openTimes = 0, nil, {}
 if ready and Events:FindFirstChild("ReceiveOpenCrate") then
     UI:track(Events.ReceiveOpenCrate.OnClientEvent:Connect(function(crate, prize)
         if not (on.buyCrates or on.openCrates) then return end
         opened += 1
+        table.insert(openTimes, os.clock())
         lastPrize = tostring(prize)
         UI:log("Crate: " .. lastPrize, "success")
     end))
@@ -1189,6 +1193,101 @@ giving:addButton("Send", "Buys new ones for them. Crates you already own can onl
         end
     end, { confirmText = "Send" })
 end)
+
+-- === STATS TAB ===
+do
+    local begun = os.clock()
+    local firstRebirths
+    local session = tabStats:addGroup("Since the Hub Opened", true)
+    local sums = session:addStatGrid({
+        { id = "time", label = "Time", value = "-" }, { id = "coins", label = "Coins earned", value = "-" }, { id = "rubies", label = "Rubies earned", value = "-" },
+        { id = "chests", label = "Chests opened", value = "-" }, { id = "crates", label = "Crates opened", value = "-" }, { id = "rebirths", label = "Rebirths", value = "-" },
+        { id = "coinsH", label = "Coins per hour", value = "-" }, { id = "rubiesH", label = "Rubies per hour", value = "-" }, { id = "speed", label = "Crates per minute", value = "-" },
+    }, 3)
+    local skins = tabStats:addGroup("All Sacred Skins", true)
+    local skinStats = skins:addStatGrid({
+        { id = "own", label = "You have", value = "-" }, { id = "t3", label = "Tier 3 crates needed", value = "-" }, { id = "t3Time", label = "Time with Tier 3", value = "-" },
+        { id = "chance", label = "Chance in Tier 3 / Sacred", value = "-" }, { id = "sacred", label = "Sacred crates needed", value = "-" }, { id = "sacredTime", label = "Time with Sacred", value = "-" },
+    }, 3)
+    local missing = skins:addBanner("Loading...", "info")
+    local hats = tabStats:addGroup("Godly Hats", true)
+    local hatStats = hats:addStatGrid({
+        { id = "own", label = "You have", value = "-" }, { id = "cost", label = "Rubies for one (0.01%)", value = "-" }, { id = "rate", label = "Rubies per minute", value = "-" },
+        { id = "half", label = "Half the time within", value = "-" }, { id = "time", label = "On average", value = "-" }, { id = "sure", label = "9 out of 10 within", value = "-" },
+    }, 3)
+    hats:addBanner("This is about Bowtie, Tophat and Wings. The three dark ones only come from the Death Hat Crate, which costs Halloween candy.", "info")
+    hats:addBanner("Averages, not promises. They count the rubies you have above Keep Rubies, and every skin being equally likely within Sacred. The ruby rate is from the last 3 minutes.", "info")
+
+    local function long(sec)
+        if sec ~= sec or sec == math.huge then return "-" end
+        if sec >= 172800 then return ("%.1f days"):format(sec / 86400) end
+        if sec >= 3600 then return ("%dh %dm"):format(sec // 3600, sec % 3600 // 60) end
+        return ("%d min"):format(math.max(1, math.ceil(sec / 60)))
+    end
+    local function chance(crate, rarity) -- 0 to 1. Godly counts per 10,000, the rest are percent. The Luck pass doubles Mythical and Sacred
+        local obj = crateFolder and crateFolder:FindFirstChild(crate)
+        local percent = value(obj and obj:FindFirstChild("PercentOdds"), tostring(rarity)) or 0
+        return percent / (rarity == 7 and 10000 or 100) * (has("Luck") and (rarity == 5 or rarity == 6) and 2 or 1)
+    end
+    local function collection(folder, rarity) -- how many kinds there are, and which you miss
+        local owned, all, miss = me.raw[41], 0, {}
+        for _, item in ipairs(folder and folder:GetChildren() or {}) do
+            if value(item, "Rarity") == rarity and not item:GetAttribute("HalloweenItem") then -- those only come from the Halloween crates
+                all += 1
+                if type(owned) ~= "table" or not ((tonumber(owned[item.Name]) or 0) > 0) then table.insert(miss, item.Name) end
+            end
+        end
+        table.sort(miss)
+        return all, miss
+    end
+    local function price(crate) return value(crateFolder and crateFolder:FindFirstChild(crate), "RubyCost") or 0 end
+    UI:loop(1, function()
+        if not me then return end
+        firstRebirths = firstRebirths or me.rebirths
+        while openTimes[1] and os.clock() - openTimes[1] > 180 do table.remove(openTimes, 1) end
+        local gaps, busySec = 0, 0
+        for i = 2, #openTimes do
+            local gap = openTimes[i] - openTimes[i - 1]
+            if gap < 6 then gaps, busySec = gaps + 1, busySec + gap end -- longer: it was switched off in between
+        end
+        local perMin = gaps >= 4 and busySec > 0 and gaps / busySec * 60 or nil
+        local open = perMin or 40 -- what was measured on a live server
+        local coins, rubies = perMinute(2), perMinute(3)
+        sums.setMany({
+            time = clock(os.clock() - begun), coins = short(earned), rubies = short(gems), chests = tostring(chestsOpened), crates = tostring(opened),
+            rebirths = tostring(me.rebirths - firstRebirths), coinsH = coins and short(coins * 60) or "...", rubiesH = rubies and short(rubies * 60) or "...",
+            speed = perMin and ("%.0f"):format(perMin) or "-",
+        })
+        local spare = math.max(0, me.rubies - keep)
+        local function earn(need) -- seconds until you have that many
+            if need <= spare then return 0 end
+            return rubies and rubies > 0 and (need - spare) / rubies * 60 or math.huge
+        end
+
+        local all, miss = collection(ReplicatedStorage:FindFirstChild("Skins"), 6)
+        local pulls = 0 -- Sacred skins to get before you have seen every one: doubles make the last ones slow
+        for i = 1, #miss do pulls += all / i end
+        local t3, t6 = chance("Tier3", 6), chance("Tier6", 6)
+        local need3, need6 = t3 > 0 and pulls / t3 or math.huge, t6 > 0 and pulls / t6 or math.huge
+        local done = all > 0 and #miss == 0
+        skinStats.setMany({
+            own = (all - #miss) .. " of " .. all, chance = ("%.1f%% / %.0f%%"):format(t3 * 100, t6 * 100),
+            t3 = done and "Done" or short(need3), t3Time = done and "Done" or long(need3 / open * 60),
+            sacred = done and "Done" or ("%s (%s rubies)"):format(short(need6), short(need6 * price("Tier6"))),
+            sacredTime = done and "Done" or long(math.max(need6 / open * 60, earn(need6 * price("Tier6")))),
+        })
+        missing.Text = done and "You have them all." or "Still missing: " .. table.concat(miss, ", ")
+
+        local allHats, missHats = collection(ReplicatedStorage:FindFirstChild("Hats"), 7)
+        local p = chance("Tier6Hat", 7)
+        local function hatTime(count) return long(math.max(count / open * 60, earn(count * price("Tier6Hat")))) end
+        local within = function(part) return p > 0 and p < 1 and math.log(1 - part) / math.log(1 - p) or math.huge end
+        hatStats.setMany({
+            own = (allHats - #missHats) .. " of " .. allHats, cost = p > 0 and short(price("Tier6Hat") / p) or "-", rate = rubies and short(rubies) or "...",
+            half = hatTime(within(0.5)), time = hatTime(p > 0 and 1 / p or math.huge), sure = hatTime(within(0.9)),
+        })
+    end)
+end
 
 -- === SEE CHESTS ===
 local seeing = tabChests:addGroup("Chests Through Sand", true)
