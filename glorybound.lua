@@ -9,6 +9,8 @@
 --     MoveDuration), and the reach, angle and landing time of each move are in Defs.Kits and Defs.CombatMoves.
 --   Enemies carry AIState "Windup" and WindupEnd before they hit.
 --   Teams: PvpTeam, and PvpSide in Free For All. In the sparring pit: Sparring and SparRing.
+--   Bow: a tap is a quick shot. Holding draws it, full after about 0.65 s, for up to 2.4 times the damage and through two enemies.
+--   Boons: the offer comes as a match event ("boonOffer"), the answer is BoonPick with its id.
 -- Everything is done through the game's own key handlers (push, attack, block, dash, blessing), so its own
 -- cooldowns and checks still count. Nothing changes your reach, damage or cooldowns: the server decides those.
 -- The server keeps count of how many of your parries are perfect, and looks at how you move in matches.
@@ -32,7 +34,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "GloryBound",
     subtitle     = "Training and combat",
-    version      = "v1.1",
+    version      = "v1.2",
     glyph        = "G",
     theme        = "obsidian",
     configFolder = "GloryBound",
@@ -76,9 +78,12 @@ local Camera = module(controllers, "CameraController") or {}
 local Blessing = module(controllers, "AbilityFx") or {}
 local Adrenaline = module(controllers, "InkAdrenaline") or {}
 local NewInput = module(controllers, "CombatV2Input") or {}
+local BoonMenu = module(controllers, "BoonController") or {}
 local gameShared = ReplicatedStorage:FindFirstChild("Shared")
 local Kits = module(gameShared, "Defs", "Kits") or {}
 local NewMoves = module(gameShared, "Defs", "CombatMoves") or {}
+local Boons = module(gameShared, "Defs", "Boons") or {}
+local Abilities = module(gameShared, "Defs", "Abilities") or {}
 local Rebirths = module(gameShared, "Defs", "Rebirth") or {}
 local canTrain = Input.pressBound and State.get and Training.autoInfo and true or false
 local canFight = Combat.attack and Combat.isActive and Combat.getCooldowns and Input.pressBound and Kits.getMove and true or false
@@ -402,6 +407,14 @@ local function findFoes()
 end
 
 -- === COMBAT ===
+local archer = tabFight:addGroup("Auto Archer", true)
+local archerInfo = archer:addStatGrid({ { id = "doing", label = "Doing", value = "Off" }, { id = "boon", label = "Last boon", value = "-" } }, 2)
+local keepAway, legs = 30, nil
+toggle(archer, "Auto Archer", "Fights for you with a bow: keeps its distance, aims, shoots, dodges and uses your blessing. Walk yourself and it lets you.", "archer")
+archer:addSlider("Keep Distance", "How far it tries to stay from its target.", 15, 60, keepAway, function(v) keepAway = v end, { suffix = " studs", flag = "keepAway" })
+toggle(archer, "Charged Shots", "Draws the bow fully when the target is far or two stand in a line. Quick shots up close.", "charge", true)
+toggle(archer, "Pick Boons", "Takes the best boon for a bow when the cards come up. You have 2 seconds to choose yourself.", "boons", true)
+toggle(archer, "Against Players Too", "Off: it waits in PvP. The game looks for players who are not really playing there, and others can report you.", "archerPvp")
 local CLASS = { Gladiator = "Gladiator", Lancer = "Lancer", Archer = "Archer", Berserker = "Berserker", Arcanist = "Arcanist" }
 local targetGroup = tabFight:addGroup("Target", true)
 local targetInfo = targetGroup:addStatGrid({
@@ -432,6 +445,8 @@ defence:addDropdown("Dodge", nil, { "Only heavy hits", "Every hit" }, 1, functio
 defence:addLabel("Blocks and dodges use your normal cooldowns. The game keeps count of perfect parries, so someone who blocks everything stands out.")
 
 local fight = { foes = {}, target = nil, ready = false, kit = nil, reach = 8, arc = 60, ranged = false, shot = 170 }
+local function archerOn() return on.archer and fight.kit == "Archer" and (on.archerPvp or side(LocalPlayer) == nil and mine("Sparring") ~= true) end
+local function want(flag) return on[flag] or archerOn() end
 local function readKit()
     local kit = outside(Combat.kit)
     fight.kit = kit
@@ -460,6 +475,10 @@ local function angleTo(root, spot) -- from where your body faces
     return math.deg(math.acos(math.clamp(to.Unit:Dot(look.Unit), -1, 1)))
 end
 local function gap(root, foe) return flat(foe.root.Position - root.Position).Magnitude - math.min(foe.root.Size.X, foe.root.Size.Z) / 2 end
+local solidOnly -- walls and props, not characters
+local function wallRay(from, way)
+    return workspace:Raycast(from, way, solidOnly)
+end
 local function clearView(from, foe)
     local skip = RaycastParams.new()
     skip.FilterType = Enum.RaycastFilterType.Exclude
@@ -471,12 +490,13 @@ local function clearView(from, foe)
 end
 local function chooseTarget(root)
     local range = fight.ranged and fight.reach or aimRange
+    local beastsOnly = archerOn() and not on.archerPvp
     local best, bestScore
     for _, foe in ipairs(fight.foes) do
         local far = gap(root, foe)
         local keep = fight.target and foe.model == fight.target.model
         if far <= range * (keep and 1.3 or 1) and math.abs(foe.root.Position.Y - root.Position.Y) < (fight.ranged and 60 or 12)
-            and not (on.playersOnly and foe.kind ~= "player") and not shielded(foe.owner, foe.model) and clearView(root.Position, foe) then
+            and not (on.playersOnly and foe.kind ~= "player") and not (beastsOnly and foe.kind == "player") and not shielded(foe.owner, foe.model) and clearView(root.Position, foe) then
             local score = pickBy == "Lowest health" and foe.hp or pickBy == "In front of you" and angleTo(root, foe.root.Position) or far
             if keep then score = -math.huge end
             if not best or score < bestScore then best, bestScore = foe, score end
@@ -557,7 +577,7 @@ local function endDodge()
     dodging = nil
     pcall(function() RunService:UnbindFromRenderStep(STEER) end)
 end
-local function startDodge(root, hit)
+local function startDodge(root, hit, way)
     local away = flat(root.Position - hit.from)
     if away.Magnitude < 0.1 then away = -flat(root.CFrame.LookVector) end
     away = away.Unit
@@ -566,6 +586,7 @@ local function startDodge(root, hit)
     skip.FilterDescendantsInstances, skip.RespectCanCollide = { LocalPlayer.Character }, true
     if workspace:Raycast(root.Position, sideways * 14, skip) then sideways = -sideways end
     if workspace:Raycast(root.Position, sideways * 14, skip) then sideways = away end
+    sideways = way or sideways
     dodging, dodgedAt = { dir = sideways, frames = 0 }, os.clock()
     RunService:BindToRenderStep(STEER, Enum.RenderPriority.Input.Value + 1, function()
         local _, hum = body()
@@ -575,8 +596,58 @@ local function startDodge(root, hit)
     end)
 end
 
+local function aimSpot(foe, root, shot) -- where the target will be when the arrow gets there
+    local spot = foe.root.Position
+    if not fight.ranged then return spot end
+    local ping = 0
+    pcall(function() ping = math.clamp(LocalPlayer:GetNetworkPing(), 0, 0.3) end)
+    return spot + flat(foe.root.AssemblyLinearVelocity) * ((spot - root.Position).Magnitude / (shot or fight.shot) + 0.08 + ping)
+end
+local function onTarget(spot) -- arrows go where the middle of the screen points
+    local cam = workspace.CurrentCamera
+    if not cam then return false end
+    local to = spot - cam.CFrame.Position
+    if to.Magnitude < 1 then return true end
+    local off = math.deg(math.acos(math.clamp(to.Unit:Dot(cam.CFrame.LookVector), -1, 1)))
+    return off <= math.clamp(math.deg(math.atan(1.8 / to.Magnitude)), 1.2, 10)
+end
+local function inLine(root, foe) -- another enemy right behind or in front of this one
+    local way = flat(foe.root.Position - root.Position)
+    if way.Magnitude < 1 then return false end
+    for _, other in ipairs(fight.foes) do
+        local to = flat(other.root.Position - root.Position)
+        if other.model ~= foe.model and to.Magnitude < 90 and to:Dot(way.Unit) > 0 and (to - way.Unit * to:Dot(way.Unit)).Magnitude < 2.5 then return true end
+    end
+    return false
+end
+local drawAt
+local function draw() -- hold the bow
+    if drawAt or type(Combat.whirlHold) ~= "function" then return end
+    drawAt = os.clock()
+    outside(Combat.whirlHold, true)
+end
+local function loose()
+    if not drawAt then return end
+    drawAt = nil
+    outside(Combat.whirlHold, false)
+end
+local function nearest(root)
+    local best, bestFar
+    for _, foe in ipairs(fight.foes) do
+        local far = gap(root, foe)
+        if not best or far < bestFar then best, bestFar = foe, far end
+    end
+    return best, bestFar or math.huge
+end
+local function blessingRange()
+    if not archerOn() then return spellRange end
+    local def = outside(Abilities.get, mine("AbilityEquipped"))
+    local p = type(def) == "table" and type(def.p) == "table" and def.p or {}
+    return math.max(6, (tonumber(p.range) or tonumber(p.radius) or spellRange) * 0.85)
+end
+
 UI:loop(0.05, function()
-    if not (on.attack or on.aim or on.spell or on.block or on.dodge) then
+    if not (on.attack or on.aim or on.spell or on.block or on.dodge or on.archer) then
         fight.foes, fight.target = {}, nil
         return
     end
@@ -593,11 +664,13 @@ UI:track(RunService.Heartbeat:Connect(function()
     if not fight.ready then
         guard(false)
         endDodge()
+        loose()
         return
     end
     safe("Combat", function()
         local _, hum, root = body()
-        if not root then guard(false) endDodge() return end
+        if not root then guard(false) endDodge() loose() return end
+        if drawAt and not archerOn() then loose() end
         if dodging then
             if dodging.frames >= 2 and hum.MoveDirection:Dot(dodging.dir) > 0.7 then
                 outside(Combat.dash)
@@ -607,21 +680,45 @@ UI:track(RunService.Heartbeat:Connect(function()
             end
         end
         local hit, now
-        if on.block or on.dodge then hit, now = incoming(root) end
+        if on.block or want("dodge") then hit, now = incoming(root) end
         local left = hit and hit.at - now
         local wait = outside(Combat.getCooldowns) or {}
-        local dodge = hit and on.dodge and (hit.heavy or dodgeAll) and (wait.dashCharges or 0) > 0
-        if dodge and not dodging and left > 0 and left <= 0.22 and os.clock() - dodgedAt > 0.6 then startDodge(root, hit) end
+        local dodge = hit and want("dodge") and (hit.heavy or dodgeAll or archerOn()) and (wait.dashCharges or 0) > 0
+        if dodge and not dodging and left > 0 and left <= 0.22 and os.clock() - dodgedAt > 0.6 then startDodge(root, hit, archerOn() and legs or nil) end
+        if drawAt and left and left < 0.25 then loose() end -- better a weak shot than none
         guard(hit ~= nil and on.block and not dodge and left <= 0.4 and canBlock())
         local foe = fight.target
-        if not foe or not foe.root.Parent or guarding or dodging then return end
+        if not foe or not foe.root.Parent or guarding or dodging then
+            if drawAt and os.clock() - drawAt > 3 then loose() end
+            return
+        end
         local far = gap(root, foe)
-        if on.spell and far <= spellRange and (tonumber(mine("AbilityReadyAt")) or 0) <= workspace:GetServerTimeNow()
+        if want("spell") and far <= blessingRange() and (tonumber(mine("AbilityReadyAt")) or 0) <= workspace:GetServerTimeNow()
             and os.clock() - (fight.castAt or 0) > 0.6 and outside(Blessing.canCastNow) == true then
             fight.castAt = os.clock()
             press("ability_cast")
         end
-        if on.attack and (wait.attack or 0) <= 0 and far <= fight.reach + (fight.ranged and 0 or 0.5)
+        if fight.ranged then
+            if not want("attack") then return end
+            if drawAt then
+                local held = os.clock() - drawAt
+                local ready = (outside(Combat.chargeFraction) or 0) >= 0.999
+                if ready and onTarget(aimSpot(foe, root, 210)) and clearView(root.Position, foe) or held > 4 then loose() end
+                return
+            end
+            if (wait.attack or 0) > 0 or os.clock() - (fight.hitAt or 0) < 0.08 then return end
+            local _, close = nearest(root)
+            if archerOn() and on.charge and close > 10 and (far > 20 or inLine(root, foe)) then
+                fight.hitAt = os.clock()
+                return draw()
+            end
+            if far <= fight.reach and onTarget(aimSpot(foe, root)) then
+                fight.hitAt = os.clock()
+                outside(Combat.attack)
+            end
+            return
+        end
+        if on.attack and (wait.attack or 0) <= 0 and far <= fight.reach + 0.5
             and angleTo(root, foe.root.Position) <= math.max(fight.arc / 2, 8) and os.clock() - (fight.hitAt or 0) > 0.08 then
             fight.hitAt = os.clock()
             outside(Combat.attack)
@@ -630,17 +727,17 @@ UI:track(RunService.Heartbeat:Connect(function()
 end))
 local AIM = "GloryBoundAim"
 RunService:BindToRenderStep(AIM, Enum.RenderPriority.Camera.Value + 2, function(dt)
-    local foe = on.aim and fight.ready and not dodging and fight.target
+    local foe = want("aim") and fight.ready and not dodging and fight.target
     local _, hum, root = body()
     local cam = workspace.CurrentCamera
     if not (foe and root and foe.root.Parent and cam and cam.CameraType == Enum.CameraType.Custom) then return end
-    local goal = foe.root.Position
-    if fight.ranged then goal += foe.root.AssemblyLinearVelocity * ((goal - root.Position).Magnitude / fight.shot) end
+    local goal = aimSpot(foe, root, drawAt and 210 or nil)
+    local pace = archerOn() and math.max(aimSpeed, 14) or aimSpeed
     local look = cam.CFrame.LookVector
     local want = fight.ranged and goal - cam.CFrame.Position or goal - root.Position
     if flat(want).Magnitude < 1 then return end
     if not fight.ranged then want = flat(want).Unit * flat(look).Magnitude + Vector3.yAxis * look.Y end -- keep how far you look up or down
-    local turned = CFrame.lookAt(Vector3.zero, look):Lerp(CFrame.lookAt(Vector3.zero, want), 1 - math.exp(-aimSpeed * dt)).LookVector
+    local turned = CFrame.lookAt(Vector3.zero, look):Lerp(CFrame.lookAt(Vector3.zero, want), 1 - math.exp(-pace * dt)).LookVector
     local focus = cam.Focus.Position
     local back = (cam.CFrame.Position - focus).Magnitude
     if back < 0.6 then
@@ -651,7 +748,7 @@ RunService:BindToRenderStep(AIM, Enum.RenderPriority.Camera.Value + 2, function(
     if hum.AutoRotate and UserInputService.MouseBehavior ~= Enum.MouseBehavior.LockCenter then -- with the camera lock your body turns by itself
         local to = flat(goal - root.Position)
         if to.Magnitude > 1 then
-            root.CFrame = root.CFrame:Lerp(CFrame.lookAt(root.Position, root.Position + to), 1 - math.exp(-aimSpeed * dt))
+            root.CFrame = root.CFrame:Lerp(CFrame.lookAt(root.Position, root.Position + to), 1 - math.exp(-pace * dt))
         end
     end
 end)
@@ -659,7 +756,139 @@ UI:onUnload(function()
     pcall(function() RunService:UnbindFromRenderStep(AIM) end)
     endDodge()
     guard(false)
+    loose()
 end)
+
+-- Auto Archer: where to walk. Looks at 16 ways about ten times a second and takes the one that keeps enemies away,
+-- the target at the wanted distance and in sight, and walls out of the way.
+local WALK = "GloryBoundWalk"
+local lastWay, turnSide, stuck, route, routeAt = nil, 1, { at = 0, spot = nil, avoid = nil, till = 0 }, nil, -math.huge
+local function findRoute(from, to) -- only when something is between you and every enemy
+    if os.clock() - routeAt < 1 then return end
+    routeAt = os.clock()
+    task.spawn(function()
+        local path = game:GetService("PathfindingService"):CreatePath({ AgentRadius = 2, AgentHeight = 5, AgentCanJump = true })
+        local ok = pcall(function() path:ComputeAsync(from, to) end)
+        route = nil
+        if not ok or path.Status ~= Enum.PathStatus.Success then return end
+        for _, point in ipairs(path:GetWaypoints()) do
+            if flat(point.Position - from).Magnitude > 5 then route = point.Position break end
+        end
+    end)
+end
+local function chooseWay(root)
+    local hide = { LocalPlayer.Character }
+    for _, name in ipairs({ "ActiveEnemies", "FX" }) do table.insert(hide, workspace:FindFirstChild(name)) end
+    for _, other in ipairs(fight.foes) do table.insert(hide, other.model) end
+    solidOnly = RaycastParams.new()
+    solidOnly.FilterType, solidOnly.RespectCanCollide, solidOnly.FilterDescendantsInstances = Enum.RaycastFilterType.Exclude, true, hide
+    local here = root.Position
+    local foe = fight.target or nearest(root)
+    if not foe then -- between rounds: back to the middle
+        local arena = workspace:FindFirstChild("Arena")
+        local middle = arena and arena:FindFirstChild("FloorCenter")
+        local to = middle and flat(middle.Position - here)
+        return to and to.Magnitude > 20 and not wallRay(here, to.Unit * 6) and to.Unit or nil
+    end
+    if stuck.spot and os.clock() - stuck.at > 0.7 then
+        if lastWay and flat(here - stuck.spot).Magnitude < 1.5 then
+            stuck.avoid, stuck.till, turnSide = lastWay, os.clock() + 1.2, -turnSide
+        end
+        stuck.at, stuck.spot = os.clock(), here
+    elseif not stuck.spot then
+        stuck.at, stuck.spot = os.clock(), here
+    end
+    local toFoe = flat(foe.root.Position - here)
+    local around = toFoe.Magnitude > 0.1 and Vector3.new(-toFoe.Z, 0, toFoe.X).Unit * turnSide or Vector3.xAxis
+    local seen = wallRay(here, foe.root.Position - here) == nil
+    if seen then route = nil else findRoute(here, foe.root.Position) end
+    local best, bestScore
+    for i = 0, 15 do
+        local angle = i * math.pi / 8
+        local way = Vector3.new(math.cos(angle), 0, math.sin(angle))
+        if not wallRay(here, way * 5) and wallRay(here + way * 5, Vector3.yAxis * -12) then
+            local spot, score = here + way * 8, 0
+            local hit = wallRay(here, way * 16)
+            if hit then score -= (16 - (hit.Position - here).Magnitude) * 0.6 end -- don't run into a corner
+            for _, other in ipairs(fight.foes) do
+                local far = flat(other.root.Position + flat(other.root.AssemblyLinearVelocity) * 0.4 - spot).Magnitude
+                if far < 20 then score -= (20 - far) ^ 2 / 12 end
+            end
+            score -= math.abs(flat(foe.root.Position - spot).Magnitude - keepAway) * 0.35
+            if seen then score += way:Dot(around) * 1.5 elseif route then score += way:Dot(flat(route - here).Unit) * 14 end
+            if wallRay(spot, foe.root.Position - spot) then score -= 5 end
+            if lastWay then score += way:Dot(lastWay) * 1.5 end
+            if stuck.avoid and os.clock() < stuck.till then score -= math.max(0, way:Dot(stuck.avoid)) * 25 end
+            if not best or score > bestScore then best, bestScore = way, score end
+        end
+    end
+    return best
+end
+UI:loop(0.1, function()
+    legs = nil
+    if not on.archer then return end
+    safe("Auto Archer", function()
+        local _, _, root = body()
+        if not root or not fight.ready or not archerOn() then lastWay, stuck.spot = nil, nil return end
+        legs = chooseWay(root)
+        if not legs then stuck.spot = nil end
+        lastWay = legs
+        local _, close = nearest(root)
+        local wait = outside(Combat.getCooldowns) or {}
+        if legs and close < 6 and not dodging and os.clock() - dodgedAt > 0.8 and (wait.dashCharges or 0) >= (wait.dashMaxCharges or 2) then
+            startDodge(root, { from = root.Position - legs }, legs) -- someone got too close
+        end
+    end)
+end)
+RunService:BindToRenderStep(WALK, Enum.RenderPriority.Input.Value + 1, function()
+    if not legs or dodging or steering() then return end
+    local _, hum = body()
+    if hum and hum.WalkSpeed > 0 then hum:Move(legs, false) end
+end)
+UI:onUnload(function()
+    legs = nil
+    pcall(function() RunService:UnbindFromRenderStep(WALK) end)
+end)
+UI:loop(0.25, function()
+    archerInfo.set("doing", not on.archer and "Off" or not fight.ready and "Waits for a fight" or fight.kit ~= "Archer" and "You are not an Archer"
+        or not archerOn() and "Off against players" or steering() and "You are walking" or drawAt and "Drawing the bow"
+        or fight.target and "Fighting" or #fight.foes > 0 and "Looking for a clear shot" or "Waits for enemies")
+end)
+
+-- Boons, best first for a bow. Ones that only help allies or blocking come last.
+local BOONS = { "jupiters_thunder", "twin_fates", "hercules_club", "orions_reach", "pantheons_favor", "mars_ascendant", "keen_edge", "neptunes_trident", "nemesis_verdict",
+    "fury_of_mars", "dianas_hunt", "plutos_pardon", "charons_toll", "fortunas_wheel", "bloodthirst", "achilles_heel", "vulcans_brand", "minervas_aegis", "saturns_hourglass", "lupas_hunger",
+    "sibyls_echo", "hecates_torch", "atlas_burden", "dianas_eye", "janus_gate", "mercurys_sandals", "apollos_light", "mercurys_feint", "windstep", "crowds_favor", "terminus_stand" }
+local rank = {}
+for i, id in ipairs(BOONS) do rank[id] = i end
+local offer
+local function boonEvent(event)
+    if type(event) ~= "table" or event.userId ~= nil and tonumber(event.userId) ~= LocalPlayer.UserId then return end
+    if event.type == "boonPicked" then offer = nil end
+    if event.type ~= "boonOffer" then return end
+    local cards, best = event.boons or event.choices or event.options or event.offer or event.ids, nil
+    for _, card in ipairs(type(cards) == "table" and cards or {}) do
+        local id = type(card) == "table" and card.id or card
+        if type(id) == "string" and (not best or (rank[id] or 99) < (rank[best] or 99)) then best = id end
+    end
+    offer = best and { id = best, at = os.clock() } or nil
+end
+local boonLink = outside(State.onMatchEvent, nil, boonEvent)
+UI:onUnload(function()
+    offer = nil
+    if boonLink then pcall(function() boonLink:Disconnect() end) end
+end)
+UI:loop(0.5, function()
+    if not offer or os.clock() - offer.at < 2 then return end
+    local pick = offer
+    offer = nil
+    if not (on.archer and on.boons and mine("Kit") == "Archer") or outside(BoonMenu.isOpen) ~= true then return end
+    outside(State.fire, "BoonPick", pick.id)
+    local def = Boons.byId and Boons.byId[pick.id]
+    archerInfo.set("boon", def and def.name or pick.id)
+    UI:log("Took the boon " .. (def and def.name or pick.id), "info")
+end)
+
 UI:loop(0.2, function()
     local foe = fight.target
     local _, _, root = body()

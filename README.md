@@ -19,7 +19,7 @@ Keep the `true`: without it Roblox reuses the copy it downloaded earlier until y
 | File | Purpose |
 | --- | --- |
 | `hub.lua` | Picks and loads the right hub. The list of games is at the top |
-| `glorybound.lua` | Hub for GloryBound: trains at the barbells by itself, auto adrenaline, auto rebirth, auto attack, aim lock, auto block and dodge, auto blessing, names and health of enemies through walls |
+| `glorybound.lua` | Hub for GloryBound: trains at the barbells by itself, auto adrenaline, auto rebirth, auto attack, aim lock, auto block and dodge, auto blessing, Auto Archer that plays the whole fight with a bow, names and health of enemies through walls |
 | `chicken_farm.lua` | Hub for Chicken Farm: collects eggs, sells them when the multiplier is high, buys, merges and upgrades, auto rebirth, auto obby, lucky blocks, gems and free gifts |
 | `fish_evolve.lua` | Hub for Fish Evolve: swim speed, field of view, best food markers, Auto Eat, hunting, fight info, danger radar, and evolution advice |
 | `roworld.lua` | Hub for RoWorld: an autopilot that picks a start, takes land, attacks, builds, sends boats, launches missiles and makes alliances, plus match numbers, warnings and joining the next match |
