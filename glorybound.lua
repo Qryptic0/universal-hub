@@ -53,7 +53,7 @@ end
 local UI = CoolGUI.new({
     title        = "GloryBound",
     subtitle     = "Training and combat",
-    version      = "v1.4",
+    version      = "v1.5",
     glyph        = "G",
     theme        = "obsidian",
     configFolder = "GloryBound",
@@ -1161,14 +1161,21 @@ do
         end
     end
     local function inArena(gs)
-        if gs:GetAttribute("Mode") ~= "ArenaPVE" or gs:GetAttribute("SurvivalSolo") ~= true then return status("Not a solo run") end
+        local solo = gs:GetAttribute("Mode") == "ArenaPVE" and gs:GetAttribute("SurvivalSolo") == true
         local phase, me = gs:GetAttribute("Phase"), mine("CombatState")
         local round = tonumber(gs:GetAttribute("Round")) or 0
-        if phase == "InMatch" and (me == "Alive" or me == "Downed") then
+        if solo and phase == "InMatch" and (me == "Alive" or me == "Downed") then
             fought, overAt, tries, tally.now = true, nil, 0, math.max(tally.now or 0, round)
             return status(me == "Downed" and "Knocked down" or "Round " .. round)
         end
-        if not fought and phase ~= "Ending" and me ~= "Eliminated" then return status("Waiting for the run") end
+        -- The game wipes the mode a few seconds after the end, so from there on it counts that a run was seen,
+        -- or (the hub was opened on the end screen) that you are alone in an arena that is done.
+        local lastRound = tonumber(gs:GetAttribute("LastRound")) or 0
+        local wiped = (gs:GetAttribute("Mode") or "") == "" and phase ~= "InMatch"
+        if not solo and not (wiped and (fought or (lastRound > 0 and gs:GetAttribute("ArenaState") == "Returning" and #Players:GetPlayers() == 1))) then
+            return status(wiped and "Waiting for the run" or "Not a solo run")
+        end
+        if solo and not fought and phase ~= "Ending" and me ~= "Eliminated" then return status("Waiting for the run") end
         if not overAt then overAt, triedAt = os.clock(), -math.huge end
         if os.clock() - overAt < 6 then return status("The run is over") end -- lets the rewards come in
         if tally.now then
