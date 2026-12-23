@@ -33,10 +33,27 @@ local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local LocalPlayer = Players.LocalPlayer
 
+-- After a trip this can start before the game has loaded its own scripts. Reading them too early gives nothing.
+do
+    local function there(root, ...)
+        for _, name in ipairs({ ... }) do root = root and root:FindFirstChild(name) end
+        return root ~= nil
+    end
+    local function loaded()
+        return LocalPlayer:GetAttribute("DataLoaded") == true and there(LocalPlayer, "PlayerScripts", "Controllers", "CombatController")
+            and there(LocalPlayer, "PlayerScripts", "Controllers", "RetryQueueS1") and there(ReplicatedStorage, "Shared", "Defs", "Kits") and there(ReplicatedStorage, "GameState")
+    end
+    if not loaded() then
+        local since = os.clock()
+        while not loaded() and os.clock() - since < 60 do task.wait(0.25) end
+        task.wait(3) -- the game starts them itself first
+    end
+end
+
 local UI = CoolGUI.new({
     title        = "GloryBound",
     subtitle     = "Training and combat",
-    version      = "v1.3",
+    version      = "v1.4",
     glyph        = "G",
     theme        = "obsidian",
     configFolder = "GloryBound",
@@ -54,11 +71,14 @@ local tabSettings = UI:addTab("Settings", catMisc, { icon = "gear" })
 local function module(root, ...)
     local at = root
     for _, name in ipairs({ ... }) do at = at and at:FindFirstChild(name) end
-    local got
+    if not at then return end
+    local got, done
     task.spawn(function() -- in its own thread, see outside()
-        local ok, value = pcall(function() return at and require(at) end)
-        got = ok and type(value) == "table" and value or nil
+        local ok, value = pcall(require, at)
+        got, done = ok and type(value) == "table" and value or nil, true
     end)
+    local since = os.clock()
+    while not done and os.clock() - since < 10 do task.wait() end -- some wait for others
     return got
 end
 -- After a call into a game's own functions the executor may no longer let that thread touch this window
