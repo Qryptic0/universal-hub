@@ -53,7 +53,7 @@ end
 local UI = CoolGUI.new({
     title        = "GloryBound",
     subtitle     = "Training and combat",
-    version      = "v1.6",
+    version      = "v1.7",
     glyph        = "G",
     theme        = "obsidian",
     configFolder = "GloryBound",
@@ -436,6 +436,7 @@ local archerInfo = archer:addStatGrid({ { id = "doing", label = "Doing", value =
 local keepAway, legs = 30, nil
 toggle(archer, "Auto Archer", "Fights for you with a bow: keeps its distance, aims, shoots, dodges and uses your blessing. Walk yourself and it lets you.", "archer")
 archer:addSlider("Keep Distance", "How far it tries to stay from its target.", 15, 60, keepAway, function(v) keepAway = v end, { suffix = " studs", flag = "keepAway" })
+toggle(archer, "Circle Around Swarms", "With five or more beasts near you it runs wide circles through the arena, so they end up behind you instead of around you.", "swarm", true)
 toggle(archer, "Charged Shots", "Draws the bow fully when the target is far or two stand in a line. Quick shots up close.", "charge", true)
 toggle(archer, "Pick Boons", "Takes the best boon for a bow when the cards come up. You have 2 seconds to choose yourself.", "boons", true)
 toggle(archer, "Against Players Too", "Off: it waits in PvP. The game looks for players who are not really playing there, and others can report you.", "archerPvp")
@@ -819,6 +820,19 @@ local function findRoute(from, to) -- only when something is between you and eve
         end
     end)
 end
+local function wayRound(root) -- which way to circle, and how much that counts: 0 with four beasts, all of it with ten
+    local n = 0
+    for _, other in ipairs(fight.foes) do
+        if other.kind ~= "player" and gap(root, other) < 50 then n += 1 end
+    end
+    local arena = workspace:FindFirstChild("Arena")
+    local middle = arena and arena:FindFirstChild("FloorCenter")
+    local out = middle and flat(root.Position - middle.Position)
+    if not on.swarm or n < 5 or not out or out.Magnitude < 1 then return end
+    local along = Vector3.new(-out.Z, 0, out.X).Unit
+    if lastWay and lastWay:Dot(along) < 0 then along = -along end -- keep going the way you run already
+    return (along + out.Unit * math.clamp((45 - out.Magnitude) / 25, -1, 1)).Unit, math.min((n - 4) / 6, 1) * 10
+end
 local function chooseWay(root)
     local hide = { LocalPlayer.Character }
     for _, name in ipairs({ "ActiveEnemies", "FX" }) do table.insert(hide, workspace:FindFirstChild(name)) end
@@ -845,6 +859,7 @@ local function chooseWay(root)
     local around = toFoe.Magnitude > 0.1 and Vector3.new(-toFoe.Z, 0, toFoe.X).Unit * turnSide or Vector3.xAxis
     local seen = wallRay(here, foe.root.Position - here) == nil
     if seen then route = nil else findRoute(here, foe.root.Position) end
+    local round, much = wayRound(root)
     local best, bestScore
     for i = 0, 15 do
         local angle = i * math.pi / 8
@@ -857,6 +872,7 @@ local function chooseWay(root)
                 local far = flat(other.root.Position + flat(other.root.AssemblyLinearVelocity) * 0.4 - spot).Magnitude
                 if far < 20 then score -= (20 - far) ^ 2 / 12 end
             end
+            if round then score += way:Dot(round) * much end
             score -= math.abs(flat(foe.root.Position - spot).Magnitude - keepAway) * 0.35
             if seen then score += way:Dot(around) * 1.5 elseif route then score += way:Dot(flat(route - here).Unit) * 14 end
             if wallRay(spot, foe.root.Position - spot) then score -= 5 end
@@ -1132,7 +1148,7 @@ end)
 do
     local HttpService = game:GetService("HttpService")
     local FILE = "GloryBound/keep_playing.json" -- the hub starts again in every place, this is how it knows to go on
-    local KEEP = { "archer", "keepAway", "charge", "boons", "stopRuns", "stopHours" }
+    local KEEP = { "archer", "keepAway", "swarm", "charge", "boons", "stopRuns", "stopHours" }
     local canSave = type(env.writefile) == "function" and type(env.readfile) == "function" and type(env.isfile) == "function"
     if not canSave then againToggle.setEnabled(false) end
     local tally, written = { runs = 0, best = 0, last = 0, past = {} }, nil
