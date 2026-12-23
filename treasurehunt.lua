@@ -11,6 +11,7 @@
 --   Rebirth: costs (rebirths ^ 1.5 + 1) * 500,000 coins and gives +0.5x sand and chest value and 50 rubies.
 --     It takes your coins, sand, backpacks, shovels AND pets (the game's own text leaves the pets out).
 --   Breaking a block shows the ones around it. One in twenty is a chest, and deeper means better chests.
+--     Buried chests can't be seen from here: a block only exists for us once it is uncovered. So the hub digs for them.
 --   Every 30 minutes the mines collapse and fill up again.
 -- Left alone on purpose: AdminAction, trading, and everything that costs Robux.
 
@@ -31,7 +32,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Treasure Hunt",
     subtitle     = "Digs, sells and rebirths for you",
-    version      = "v1.0",
+    version      = "v1.1",
     glyph        = "T",
     theme        = "obsidian",
     configFolder = "TreasureHuntSimulator",
@@ -170,6 +171,11 @@ end
 
 -- Which places are known: a block is there, or it was dug out. The game names both after their position.
 local known, gone, chests = {}, {}, {}
+local function placeOf(name) -- "12, -8.5, 30" back to a position
+    local x, y, z = name:match("^(.-), (.-), (.-)$")
+    x, y, z = tonumber(x), tonumber(y), tonumber(z)
+    return x and y and z and Vector3.new(x, y, z) or true
+end
 local function addBlock(b)
     known[b.Name] = true
     if b:FindFirstChild("Reward") then chests[b] = true end
@@ -177,7 +183,7 @@ end
 local collapsed = 0
 if ready then
     for _, b in ipairs(Sand:GetChildren()) do addBlock(b) end
-    for _, v in ipairs(Gone:GetChildren()) do known[v.Name], gone[v.Name] = true, true end
+    for _, v in ipairs(Gone:GetChildren()) do known[v.Name], gone[v.Name] = true, placeOf(v.Name) end
     UI:track(Sand.ChildAdded:Connect(function(b)
         known[b.Name] = true
         task.defer(function() if b.Parent == Sand then addBlock(b) end end)
@@ -186,7 +192,7 @@ if ready then
         chests[b] = nil
         if not gone[b.Name] then known[b.Name] = nil end
     end))
-    UI:track(Gone.ChildAdded:Connect(function(v) known[v.Name], gone[v.Name] = true, true end))
+    UI:track(Gone.ChildAdded:Connect(function(v) known[v.Name], gone[v.Name] = true, placeOf(v.Name) end))
     UI:track(Gone.ChildRemoved:Connect(function(v)
         gone[v.Name] = nil
         if not Sand:FindFirstChild(v.Name) then known[v.Name] = nil end
@@ -278,8 +284,8 @@ local function goTo(pos)
     spot = pos
 end
 
-local SIDES = { Vector3.new(0, 6, 0), Vector3.new(6, 0, 0), Vector3.new(-6, 0, 0), Vector3.new(0, 0, 6), Vector3.new(0, 0, -6), Vector3.new(0, -6, 0) }
-local around = setmetatable({}, { __mode = "k" }) -- names of the six places next to a block
+local SIDES = { Vector3.new(0, 6, 0), Vector3.new(6, 0, 0), Vector3.new(-6, 0, 0), Vector3.new(0, 0, 6), Vector3.new(0, 0, -6), Vector3.new(0, -6, 0), Vector3.new(0, -12, 0) }
+local around = setmetatable({}, { __mode = "k" }) -- names of the places that breaking a block uncovers
 local function neighbors(b)
     local list = around[b]
     if not list then
@@ -295,7 +301,6 @@ local function openCell(b) -- a dug out place next to it, so you don't stand in 
     end
     return b.Position + SIDES[1]
 end
-local function layer(y) return (3.5 - y) / 6 end
 local function diggable(b) return b.Parent == Sand and b:FindFirstChild("Health") and not b:FindFirstChild("Rock") end
 
 local REACH = 47 -- the server says 50
@@ -346,11 +351,29 @@ digging:addSlider("Sell Every", "Sooner when your backpack is full or a rebirth 
     { step = 5, suffix = " s", flag = "sellEvery" })
 
 local hunt = tabFarm:addGroup("Chests and Rubies", true)
-toggle(hunt, "Auto Chest", "Goes to every chest in all your mines and leaves sand alone. Best for rubies.", "autoChest")
-toggle(hunt, "Uncover More Chests", "When none are left, digs down quickly to find new ones.", "findMore", true)
+toggle(hunt, "Auto Chest", "Goes to every chest in the area below. Best for rubies.", "autoChest")
+toggle(hunt, "Dig for Hidden Chests", "Digs out the sand in the area to find buried chests. The game hides them until then.", "findMore", true)
 local longest = 60
 hunt:addSlider("Longest Chest", "Skips chests that take longer than this to open.", 2, 180, longest, function(v) longest = v end,
     { step = 1, suffix = " s", flag = "longest" })
+
+local EVERYWHERE, AROUND, NO_LIMIT = "Everywhere", "Around a spot", 15000
+local zone = { kind = EVERYWHERE, center = nil, size = 60, from = 0, to = NO_LIMIT }
+local area = tabFarm:addGroup("Chest Area", true)
+local areaNames = { EVERYWHERE, AROUND }
+for _, m in ipairs(MINES) do table.insert(areaNames, m.name) end
+area:addDropdown("Area", "Auto Chest stays inside it.", areaNames, 1, function(v) zone.kind = v end, "chestArea")
+area:addButton("Spot", "For Around a spot. Without it, the spot is where you stood when you turned Auto Chest on.", "Set Here", function()
+    local _, _, root = parts()
+    if not root then return end
+    zone.center = root.Position
+    UI:setFlag("chestArea", AROUND)
+    UI:notify("Spot set", ("Auto Chest stays within %d studs of here."):format(zone.size), "success", 5)
+end)
+area:addSlider("Spot Size", "How far from the spot it may go.", 10, 300, zone.size, function(v) zone.size = v end, { step = 5, suffix = " studs", flag = "chestSize" })
+area:addSlider("From Depth", "Deeper has better chests, but stronger sand.", 0, NO_LIMIT, zone.from, function(v) zone.from = v end, { step = 50, suffix = " studs", flag = "chestFrom" })
+area:addSlider("To Depth", "All the way right is no limit.", 0, NO_LIMIT, zone.to, function(v) zone.to = v end, { step = 50, suffix = " studs", flag = "chestTo" })
+local areaInfo = area:addStatGrid({ { id = "depth", label = "Your depth", value = "-" }, { id = "chests", label = "Uncovered chests in it", value = "-" } }, 2)
 
 -- === REBIRTH AND SHOP TAB ===
 local again = tabSpend:addGroup("Rebirth", true)
@@ -538,19 +561,16 @@ local function chestTime(b) -- seconds to open it, nil to leave it alone
 end
 
 local lastLook = 0
-local function lowest(mine, oneHit) -- the deepest block of a mine that is worth digging
+local function lowest(mine) -- the deepest block of a mine that is worth digging
     if os.clock() - lastLook < 0.6 then return nil end -- looks at every block, so not too often
     lastLook = os.clock()
-    local best, any
+    local best
     for _, b in ipairs(Sand:GetChildren()) do
         local p = b.Position
         if (not best or p.Y < best.Position.Y) and math.abs(p.X - mine.start.X) <= 28 and math.abs(p.Z - mine.start.Z) <= 28 and diggable(b)
-            and not chests[b] then
-            if not oneHit or b.Health.Value <= power then best = b end
-            if not any or p.Y > any.Position.Y then any = b end
-        end
+            and not chests[b] then best = b end
     end
-    return best or any
+    return best
 end
 local function digMine()
     if chosenMine ~= AUTO then
@@ -561,7 +581,7 @@ local function digMine()
     return best
 end
 
-local shaft, emptySince, digPlace = nil, nil, nil
+local shaft, emptySince = nil, nil
 local function startAt(mine, b)
     shaft = { x = b.Position.X, z = b.Position.Z, y = b.Position.Y, mine = mine, collapse = collapsed, pos = b.Position + SIDES[1] }
     emptySince = nil
@@ -617,12 +637,45 @@ local function digSand()
     return best
 end
 
+local function center() return zone.center or home end
+local function inColumn(p, mine) -- inside the area, looking from above
+    if math.abs(p.X - mine.start.X) >= 30 or math.abs(p.Z - mine.start.Z) >= 30 then return false end
+    if zone.kind == EVERYWHERE then return true end
+    if zone.kind ~= AROUND then return zone.kind == mine.name end
+    local c = center()
+    return c and (Vector3.new(p.X - c.X, 0, p.Z - c.Z)).Magnitude <= zone.size or false
+end
+local function depths() -- highest and lowest Y of the area
+    local top, bottom = 3.5 - math.min(zone.from, zone.to), 3.5 - math.max(zone.from, zone.to)
+    if math.max(zone.from, zone.to) >= NO_LIMIT then bottom = -math.huge end
+    return top + 0.1, bottom - 0.1
+end
+local function inArea(p, mine)
+    local top, bottom = depths()
+    if p.Y > top or p.Y < bottom or not inColumn(p, mine) then return false end
+    return zone.kind ~= AROUND or (p - center()).Magnitude <= zone.size
+end
+local function areaMine() -- where to dig for hidden ones: the weakest sand when every mine is fine
+    if zone.kind == AROUND then
+        local c = center()
+        local best, away
+        for _, m in ipairs(c and MINES or {}) do -- the circle may reach into a mine you are standing next to
+            local x, z = math.max(0, math.abs(c.X - m.start.X) - 27), math.max(0, math.abs(c.Z - m.start.Z) - 27)
+            local d = math.sqrt(x * x + z * z)
+            if d <= zone.size and (not away or d < away) then best, away = m, d end
+        end
+        return best
+    end
+    for _, m in ipairs(MINES) do if unlocked(m) and (zone.kind == EVERYWHERE or m.name == zone.kind) then return m end end
+end
+
 local lastTry = {}
 local function nextChest()
     local best, score
     local limit = os.clock()
     for b in pairs(chests) do
-        if diggable(b) and mineAt(b.Position) and unlocked(mineAt(b.Position)) then
+        local mine = diggable(b) and mineAt(b.Position)
+        if mine and inArea(b.Position, mine) and unlocked(mine) then
             local sec, rest = chestTime(b)
             if sec and rest > 0 then
                 local travel = spot and (b.Position - spot).Magnitude <= REACH and 0 or 0.5
@@ -634,34 +687,69 @@ local function nextChest()
     end
     return best
 end
-local function uncover() -- every broken block shows the ones around it: weak sand, straight down, shows the most
-    doing = "Looking for chests"
-    local mine
-    for _, m in ipairs(MINES) do if unlocked(m) then mine = m break end end
-    if not mine then return end
-    if not spot or mineAt(spot) ~= mine or digPlace ~= mine then
-        local b = lowest(mine, true)
-        if b then digPlace = mine goTo(openCell(b)) end
-        return
-    end
+local function bestToBreak(list, mine) -- the block that uncovers the most hidden places of the area for the fewest hits
     local best, score
-    for _, b in ipairs(near()) do
-        local rest = left(b)
-        if rest > 0 and not chests[b] then
-            local new = 0
-            for _, name in ipairs(neighbors(b)) do if not known[name] then new += 1 end end
-            local s = (new + (math.min(layer(b.Position.Y), 2600) - layer(spot.Y)) * 0.3) - math.ceil(rest / power) * 3
-            if not score or s > score then best, score = b, s end
+    local from = spot or mine.start
+    for _, b in ipairs(list) do
+        local p = b.Position
+        if mineAt(p) == mine and not chests[b] and diggable(b) then
+            local rest = left(b)
+            local s = (from.Y - p.Y) / 6 * 0.3 - math.ceil(rest / power) * 3
+            if rest > 0 and (not score or s + #SIDES > score) then -- looking up the places around it is the slow part
+                local new = 0
+                for i, name in ipairs(neighbors(b)) do if not known[name] and inArea(p + SIDES[i], mine) then new += 1 end end
+                if new > 0 and (not score or s + new > score) then best, score = b, s + new end
+            end
         end
     end
-    if best then
-        emptySince = nil
-        if (best.Position - spot).Magnitude > 30 then goTo(openCell(best)) end
-    else
-        emptySince = emptySince or os.clock()
-        if os.clock() - emptySince > 1.2 then digPlace, emptySince = nil, nil end
+    return best
+end
+local function wayDown(list, mine) -- the deepest block above the area
+    local top = depths()
+    if zone.kind == AROUND then top = math.min(top, center().Y + zone.size) end
+    local best
+    for _, b in ipairs(list) do
+        local p = b.Position
+        if p.Y > top and (not best or p.Y < best.Position.Y) and inColumn(p, mine) and not chests[b] and diggable(b) and left(b) > 0 then best = b end
     end
     return best
+end
+local lastScan, resting = 0, 0
+local function touched(mine) -- has anything in the area been uncovered yet
+    for _, b in ipairs(Sand:GetChildren()) do if inArea(b.Position, mine) then return true end end
+    for _, p in pairs(gone) do if p ~= true and inArea(p, mine) then return true end end
+    return false
+end
+local descend = false -- still on the way down to the area
+local function uncover()
+    local mine = areaMine()
+    if not mine or not unlocked(mine) then
+        doing = mine and "Mine not unlocked" or zone.kind == AROUND and "Spot not in a mine" or "Mine not unlocked"
+        return
+    end
+    if os.clock() < resting then return end
+    doing = descend and "Digging down" or "Looking for chests"
+    if spot and mineAt(spot) == mine then
+        local list = near()
+        local b = bestToBreak(list, mine)
+        if b then descend = false elseif descend then b = wayDown(list, mine) end
+        if b then
+            if (b.Position - spot).Magnitude > 30 then goTo(openCell(b)) end
+            return b
+        end
+    end
+    if os.clock() - lastScan < 0.6 then return end -- nothing in reach: look at every block, so not too often
+    lastScan = os.clock()
+    local all = Sand:GetChildren()
+    local b = bestToBreak(all, mine)
+    descend = false
+    if not b and not touched(mine) then
+        b = wayDown(all, mine)
+        descend = b ~= nil
+    end
+    if b then goTo(openCell(b)) return end
+    doing = "Area is empty"
+    resting = os.clock() + 3
 end
 local function huntChests()
     local b = nextChest()
@@ -684,7 +772,7 @@ local function letGo() -- back to where you were before the farm took over
         local m = mineAt(back) or MINES[1]
         back = m and m.sell or back
     end
-    home, shaft, digPlace, spot = nil, nil, nil, nil
+    home, shaft, spot = nil, nil, nil
     local char, _, root = parts()
     if char then
         root.CFrame = CFrame.new(back.X, back.Y, back.Z)
@@ -767,6 +855,13 @@ UI:loop(1, function()
     })
     counts.setMany({ rebirths = tostring(me.rebirths), worth = ("%.1fx"):format(1 + 0.5 * me.rebirths), done = tostring(rebirthsDone) })
     gear.setMany({ shovel = tostring(me.shovel), pet = me.pet ~= "" and tostring(me.pet) or "None", power = power > 1 and short(power) or "-" })
+    local _, _, root = parts()
+    local inside = 0
+    for b in pairs(chests) do
+        local mine = mineAt(b.Position)
+        if mine and unlocked(mine) and inArea(b.Position, mine) then inside += 1 end
+    end
+    areaInfo.setMany({ depth = root and math.max(0, math.floor(3.5 - root.Position.Y)) .. " studs" or "-", chests = tostring(inside) })
     local need, rich = rebirthCost(), me.coins + me.sand * sandPrice()
     bar.set(math.clamp(rich / need * 100, 0, 100), short(need) .. " coins" .. (rich >= need and ", ready" or ""))
 end)
