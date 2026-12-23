@@ -12,6 +12,9 @@
 --     It takes your coins, sand, backpacks, shovels AND pets (the game's own text leaves the pets out).
 --   Breaking a block shows the ones around it. One in twenty is a chest, and deeper means better chests.
 --     Buried chests can't be seen from here: a block only exists for us once it is uncovered. So the hub digs for them.
+--     Breaking one also uncovers the block two below it, so always hitting the lowest one is the fastest way down.
+--     There is no floor, but Roblox removes your character 50,000 studs down.
+--   The game only loads sand near you (512 studs), but the list of dug out places is always complete.
 --   Every 30 minutes the mines collapse and fill up again.
 -- Left alone on purpose: AdminAction, trading, and everything that costs Robux.
 
@@ -32,7 +35,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Treasure Hunt",
     subtitle     = "Digs, sells and rebirths for you",
-    version      = "v1.1",
+    version      = "v1.2",
     glyph        = "T",
     theme        = "obsidian",
     configFolder = "TreasureHuntSimulator",
@@ -301,6 +304,11 @@ local function openCell(b) -- a dug out place next to it, so you don't stand in 
     end
     return b.Position + SIDES[1]
 end
+local function surface(mine) return mine.start + Vector3.new(0, 6.5, 0) end
+local function visit(pos) -- go somewhere that may not be loaded yet
+    goTo(pos)
+    task.spawn(pcall, function() LocalPlayer:RequestStreamAroundAsync(pos, 2) end)
+end
 local function diggable(b) return b.Parent == Sand and b:FindFirstChild("Health") and not b:FindFirstChild("Rock") end
 
 local REACH = 47 -- the server says 50
@@ -324,7 +332,7 @@ start:addButtonRow("Whole Farm", "Digs, sells and buys shovels. Rebirth has its 
         UI:notify("Farm is running", "It moves you around by itself. All Off puts you back.", "success", 6)
     end },
     { text = "All Off", callback = function()
-        for _, flag in ipairs({ "dig", "autoChest", "sell", "shovels", "pets", "rebirth" }) do UI:setFlag(flag, false) end
+        for _, flag in ipairs({ "dig", "depth", "autoChest", "sell", "shovels", "pets", "rebirth" }) do UI:setFlag(flag, false) end
     end },
 })
 local now = tabFarm:addGroup("Right Now", true)
@@ -349,6 +357,14 @@ toggle(digging, "Auto Sell", "Goes to the sell hut and straight back. Also works
 local sellEvery = 30
 digging:addSlider("Sell Every", "Sooner when your backpack is full or a rebirth is ready.", 5, 300, sellEvery, function(v) sellEvery = v end,
     { step = 5, suffix = " s", flag = "sellEvery" })
+
+local deepest, depthMine = 0, AUTO
+local plunge = tabFarm:addGroup("Depth Digger", true)
+toggle(plunge, "Dig Straight Down", "As deep as possible, as fast as possible. Goes before the other farms, and no selling or rebirths.", "depth")
+plunge:addDropdown("Depth Mine", "Best for you is the one where you get deepest before the collapse.", names, 1, function(v) depthMine = v end, "depthMine")
+local depthInfo = plunge:addStatGrid({
+    { id = "depth", label = "Your depth", value = "-" }, { id = "speed", label = "Studs per second", value = "-" }, { id = "deepest", label = "Deepest so far", value = "-" },
+}, 3)
 
 local hunt = tabFarm:addGroup("Chests and Rubies", true)
 toggle(hunt, "Auto Chest", "Goes to every chest in the area below. Best for rubies.", "autoChest")
@@ -399,7 +415,8 @@ local failed, lastSell, carrying, soldOut = {}, os.clock(), false, 0
 local rebirthsDone = 0
 local doing = "Off"
 local home, homeCollapse -- where you were when the farm took over
-local function busy() return on.dig or on.autoChest end
+local function busy() return on.dig or on.autoChest or on.depth end
+local function rebirthing() return on.rebirth and not on.depth end -- it would take the shovel on the way down
 local function waitFor(sec, check) -- asks the server again until it is so
     local t = os.clock()
     repeat
@@ -468,7 +485,7 @@ local function plan() -- what to buy next, if anything
     local price = sandPrice()
     local rich = me.coins + (on.sell and me.sand * price or 0)
     local best, score
-    if on.rebirth then -- only what brings the next rebirth closer: everything you buy is gone after it
+    if rebirthing() then -- only what brings the next rebirth closer: everything you buy is gone after it
         local need = rebirthCost()
         score = math.max(0, need - rich) / (price * rate)
         for _, o in ipairs(list) do
@@ -556,7 +573,7 @@ local function chestTime(b) -- seconds to open it, nil to leave it alone
     local tool = TOOLS[me.shovel]
     local sec = math.ceil(math.max(rest, 0) / power) * pause(tool and tool.speed or 1)
     local limit = longest
-    if on.rebirth and not on.autoChest then limit = math.min(limit, 3) end
+    if rebirthing() and not on.autoChest then limit = math.min(limit, 3) end
     return sec <= limit and sec or nil, rest
 end
 
@@ -596,7 +613,7 @@ local function digSand()
     if not shaft or shaft.mine ~= mine or shaft.collapse ~= collapsed or not spot then
         shaft = nil
         local b = lowest(mine)
-        if b then startAt(mine, b) end
+        if b then startAt(mine, b) elseif not spot or mineAt(spot) ~= mine then visit(surface(mine)) end
         return
     end
     doing = "Digging in " .. mine.name
@@ -720,6 +737,23 @@ local function touched(mine) -- has anything in the area been uncovered yet
     for _, p in pairs(gone) do if p ~= true and inArea(p, mine) then return true end end
     return false
 end
+local visited = {} -- places whose surroundings were loaded, and in which collapse
+local function unloaded(mine) -- a dug out place in the area whose neighbors we have not been sent
+    local best, away
+    for name, p in pairs(gone) do
+        if p ~= true and visited[name] ~= collapsed and inArea(p, mine) then
+            local d = spot and (p - spot).Magnitude or 0
+            if not away or d < away then
+                for i = 1, 6 do
+                    local q = p + SIDES[i]
+                    if q.Y <= 3.6 and not known[tostring(q)] then best, away = p, d break end
+                end
+            end
+        end
+    end
+    if not best and visited[mine] ~= collapsed then return surface(mine) end
+    return best
+end
 local descend = false -- still on the way down to the area
 local function uncover()
     local mine = areaMine()
@@ -748,6 +782,14 @@ local function uncover()
         descend = b ~= nil
     end
     if b then goTo(openCell(b)) return end
+    local far = unloaded(mine)
+    if far then
+        visited[mine] = collapsed
+        for name, p in pairs(gone) do if p ~= true and (p - far).Magnitude < 100 then visited[name] = collapsed end end
+        doing = "Looking for chests"
+        resting = os.clock() + 1.5
+        return visit(far)
+    end
     doing = "Area is empty"
     resting = os.clock() + 3
 end
@@ -764,17 +806,98 @@ local function huntChests()
     if not spot then local hut = bestHut() if hut then goTo(hut.sell) end end
 end
 
+-- Straight down
+local LOWEST = -49800 -- below -50,000 Roblox removes your character
+local HEALTH = { { 100, 5 }, { 200, 50 }, { 300, 150 }, { 666, 500 }, { 900, 1500 }, { 1300, 3000 }, { 2000, 5000 }, { 5000, 10000 }, { math.huge, 50000 } }
+local function answer() -- seconds until the server shows the next block
+    local ok, ping = pcall(function() return LocalPlayer:GetNetworkPing() end)
+    return ok and type(ping) == "number" and ping + 0.1 or 0.25
+end
+local function sandHealth(y, mine)
+    local layer = (3.5 - y) / 6
+    for _, row in ipairs(HEALTH) do if layer <= row[1] then return row[2] * mine.hard end end
+end
+local function downTime(y, mine) -- for two layers
+    local tool = TOOLS[me.shovel]
+    local wait = pause(tool and tool.speed or 1)
+    return math.max(wait, (math.ceil(sandHealth(y, mine) / power) - 1) * wait + answer())
+end
+local function reachable(y, mine, sec) -- how deep you get in that time
+    while sec > 0 and y > LOWEST do
+        sec -= downTime(y, mine) * 10
+        y -= 120
+    end
+    return y
+end
+local dive, badHole = nil, {}
+local function startDive() -- from the deepest hole that is there already, whoever dug it
+    if os.clock() - lastScan < 0.6 then return end
+    lastScan = os.clock()
+    local low = {}
+    for name, p in pairs(gone) do
+        local mine = p ~= true and badHole[name] ~= collapsed and mineAt(p)
+        if mine and (not low[mine] or p.Y < low[mine].Y) then low[mine] = p end
+    end
+    local time = value(workspace:FindFirstChild("Settings"), "TimeUntilCollapse") or 600
+    local best, score
+    for _, mine in ipairs(MINES) do
+        if unlocked(mine) and (depthMine == AUTO or depthMine == mine.name) then
+            local y = reachable((low[mine] or surface(mine)).Y, mine, time)
+            if not score or y < score then best, score = mine, y end
+        end
+    end
+    if not best then doing = "Mine not unlocked" return end
+    dive = { mine = best, choice = depthMine, collapse = collapsed, hole = low[best] }
+    emptySince = nil
+    visit(low[best] or surface(best))
+end
+local function digDown()
+    if not dive or dive.choice ~= depthMine or dive.collapse ~= collapsed or not spot or mineAt(spot) ~= dive.mine then
+        dive = nil
+        return startDive()
+    end
+    doing = "Straight down"
+    if spot.Y < LOWEST + 20 then doing = "At the very bottom" return end
+    local tool = TOOLS[me.shovel]
+    local wait = pause(tool and tool.speed or 1)
+    local two = downTime(spot.Y, dive.mine)
+    local best, score, coming
+    for _, b in ipairs(near()) do
+        local y = b.Position.Y
+        if y > LOWEST then
+            local rest = left(b)
+            if chests[b] then chestTime(b) end -- notices chests that take no hits
+            if rest <= 0 then coming = math.min(coming or y, y) -- about to break
+            elseif (ignore[b] or 0) < os.clock() then
+                local s = math.ceil(rest / power) * wait + y / 12 * two -- strong ones only when the way around takes longer
+                if not score or s < score then best, score = b, s end
+            end
+        end
+    end
+    if best then
+        emptySince = nil
+        if coming and coming <= best.Position.Y then return end -- the next one shows up in a moment
+        goTo(openCell(best))
+        return best
+    end
+    emptySince = emptySince or os.clock()
+    if os.clock() - emptySince > 4 then -- time enough to load
+        if dive.hole and (dive.hole - spot).Magnitude < 60 then badHole[tostring(dive.hole)] = collapsed end
+        dive = nil
+    end
+end
+
 -- One step at a time: money first, then the next hit
-local function letGo() -- back to where you were before the farm took over
+local function letGo(stay) -- back to where you were before the farm took over
     if not home then return end
     local back = home
     if back.Y < 0 and homeCollapse ~= collapsed then -- that hole is full of sand again
         local m = mineAt(back) or MINES[1]
         back = m and m.sell or back
     end
-    home, shaft, spot = nil, nil, nil
+    home, shaft, spot, dive = nil, nil, nil, nil
     local char, _, root = parts()
-    if char then
+    if char and not stay then
         root.CFrame = CFrame.new(back.X, back.Y, back.Z)
         root.AssemblyLinearVelocity = Vector3.zero
     end
@@ -785,12 +908,12 @@ local function step()
     if not (ready and me and root) then return end
     if busy() and not home then home, homeCollapse = root.Position, collapsed end
     if not busy() then
-        if home then letGo() end
+        if home then letGo(dive ~= nil and dive.collapse == collapsed) end -- the depth digger leaves you at the bottom
         doing = (on.sell or on.rebirth or on.shovels or on.pets) and "Waiting for you to dig" or "Off"
     end
 
     if me.sand > 0 and not carrying then carrying, lastSell = true, os.clock() end
-    if on.rebirth and rebirth() then return end
+    if rebirthing() and rebirth() then return end
     local canSell = on.sell and me.sand > 0 and os.clock() >= soldOut
     if (on.shovels or on.pets) and os.clock() - lastShop > 0.5 then
         lastShop = os.clock()
@@ -800,8 +923,8 @@ local function step()
         if item and canSell and rich >= item.price then return sell() end
     end
     if canSell then
-        if me.sand >= storage() * 0.98 or os.clock() - lastSell >= sellEvery
-            or (on.rebirth and me.coins + me.sand * sandPrice() >= rebirthCost()) then return sell() end
+        if me.sand >= storage() * 0.98 or (not on.depth and os.clock() - lastSell >= sellEvery)
+            or (rebirthing() and me.coins + me.sand * sandPrice() >= rebirthCost()) then return sell() end
     end
     if not busy() then return end
 
@@ -819,7 +942,8 @@ local function step()
     power = (config(tool, "BlockDamage") or 1) + petPower() + bonus
     if os.clock() < nextHit or os.clock() < settle then return end
     local b
-    if on.autoChest then b = huntChests() else b = digSand() end
+    if on.depth then b = digDown() elseif on.autoChest then b = huntChests() else b = digSand() end
+    if not on.depth then dive = nil end
     if b and spot and os.clock() >= settle and (b.Position - spot).Magnitude <= REACH + 1 then hit(tool, b) end
 end
 local problem
@@ -837,7 +961,7 @@ UI:onUnload(function()
 end)
 
 -- === NUMBERS ON SCREEN ===
-local history = {}
+local history, lastDepths = {}, {}
 local function perMinute(i)
     local a, b = history[1], history[#history]
     if not a or b[1] - a[1] < 15 then return nil end
@@ -861,7 +985,13 @@ UI:loop(1, function()
         local mine = mineAt(b.Position)
         if mine and unlocked(mine) and inArea(b.Position, mine) then inside += 1 end
     end
-    areaInfo.setMany({ depth = root and math.max(0, math.floor(3.5 - root.Position.Y)) .. " studs" or "-", chests = tostring(inside) })
+    local depth = root and math.max(0, math.floor(3.5 - root.Position.Y))
+    if depth then deepest = math.max(deepest, depth) end
+    table.insert(lastDepths, depth or 0)
+    if #lastDepths > 6 then table.remove(lastDepths, 1) end
+    depthInfo.setMany({ depth = depth and depth .. " studs" or "-", deepest = deepest .. " studs",
+        speed = on.depth and tostring(math.max(0, math.floor((lastDepths[#lastDepths] - lastDepths[1]) / math.max(1, #lastDepths - 1)))) or "-" })
+    areaInfo.setMany({ depth = depth and depth .. " studs" or "-", chests = tostring(inside) })
     local need, rich = rebirthCost(), me.coins + me.sand * sandPrice()
     bar.set(math.clamp(rich / need * 100, 0, 100), short(need) .. " coins" .. (rich >= need and ", ready" or ""))
 end)
@@ -994,7 +1124,7 @@ end
 local function trip(pos)
     local _, _, root = parts()
     if not root then return UI:notify("Can't go there", "Your character has not loaded yet.", "warning") end
-    if busy() then return UI:notify("The farm is moving you", "Turn off Auto Dig and Auto Chest first.", "warning") end
+    if busy() then return UI:notify("The farm is moving you", "Turn off the digging and Auto Chest first.", "warning") end
     root.CFrame = CFrame.new(pos.X, pos.Y, pos.Z)
     root.AssemblyLinearVelocity = Vector3.zero
 end
@@ -1017,9 +1147,13 @@ trips:addButtonRow("Go To", "Sell hut, shop, or the bottom of that mine.", {
     { text = "Bottom", callback = function()
         local m = tripMine()
         if not m then return end
-        lastLook = 0
-        local b = lowest(m)
-        if b then trip(openCell(b)) end
+        local hole
+        for _, p in pairs(gone) do if p ~= true and mineAt(p) == m and (not hole or p.Y < hole.Y) then hole = p end end
+        if not hole then return UI:notify("Nothing dug yet", "That mine is still full of sand.", "info") end
+        if busy() then return trip(hole) end -- says why not
+        visit(hole)
+        task.wait(1.5) -- holds you there until the sand under you has loaded
+        if not busy() and spot == hole then spot = nil end
     end },
 })
 trips:addButton("Last Digging Spot", "Back to where you were last under the ground.", "Go", function()
