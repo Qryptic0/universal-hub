@@ -3,6 +3,8 @@
 -- How the game works, read from its own scripts (2026-12-23):
 --   Training: stand at a barbell and push. The server counts at most 3 pushes a second. When your strength reaches
 --     the cap of your rebirth, more pushes do nothing until you rebirth, which also needs a level.
+--   Adrenaline: while you lift, a stamp pops up. x2 can be caught at any moment for 2 seconds, x3 when its ring closes.
+--     The server writes down catches quicker than a person can react, and a row of 12 with the same timing.
 --   Fighting: a hit has a start and a moment it lands. Every character carries the move it is doing (Move, MoveAt,
 --     MoveDuration), and the reach, angle and landing time of each move are in Defs.Kits and Defs.CombatMoves.
 --   Enemies carry AIState "Windup" and WindupEnd before they hit.
@@ -30,7 +32,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "GloryBound",
     subtitle     = "Training and combat",
-    version      = "v1.0",
+    version      = "v1.1",
     glyph        = "G",
     theme        = "obsidian",
     configFolder = "GloryBound",
@@ -72,6 +74,7 @@ local State = module(controllers, "ClientState") or {}
 local Training = module(controllers, "TrainingController") or {}
 local Camera = module(controllers, "CameraController") or {}
 local Blessing = module(controllers, "AbilityFx") or {}
+local Adrenaline = module(controllers, "InkAdrenaline") or {}
 local NewInput = module(controllers, "CombatV2Input") or {}
 local gameShared = ReplicatedStorage:FindFirstChild("Shared")
 local Kits = module(gameShared, "Defs", "Kits") or {}
@@ -148,6 +151,43 @@ toggle(lift, "Auto Train", "Goes to a free barbell in the lobby and pushes as fa
 end)
 toggle(lift, "Walk There by Itself", "Off: it only pushes once you are at a barbell yourself.", "walkThere", true)
 toggle(lift, "Boosted Barbells First", "They give 1.5x, if you have unlocked them.", "boosted", true)
+local function atBarbell()
+    local name = mine("Training")
+    return type(name) == "string" and name ~= "" and name or nil
+end
+local rush = tabTrain:addGroup("Adrenaline", true)
+local rushInfo = rush:addStatGrid({ { id = "now", label = "Boost", value = "-" }, { id = "caught", label = "Caught", value = "0" } }, 2)
+local react = 0.6
+local rushToggle = toggle(rush, "Auto Adrenaline", "Catches the x2 and x3 stamps that pop up while you train, also when you push yourself.", "adrenaline")
+rush:addSlider("Catch After", "For x2. The x3 is always caught when its ring closes.", 0.3, 1.5, react, function(v) react = v end, { step = 0.1, suffix = " s", flag = "react" })
+rush:addLabel("The game writes down players whose timing is the same every time, and this hub does not hide that. Catching some yourself is the safest.")
+local canCatch = type(Adrenaline._st) == "function" and type(Adrenaline.tap) == "function"
+if not canCatch then rushToggle.setEnabled(false) end
+local rushSeen, caught, boostAt, triedAt = nil, 0, nil, -math.huge
+UI:track(RunService.Heartbeat:Connect(function()
+    if not canCatch or not atBarbell() then rushSeen = nil return end
+    safe("Auto Adrenaline", function()
+        local all = outside(Adrenaline._st)
+        local now = type(all) == "table" and all.state
+        rushSeen = type(now) == "table" and now.boost or nil
+        if rushSeen and rushSeen.at ~= boostAt then -- the server said yes to a catch, yours or the hub's
+            boostAt = rushSeen.at
+            caught += 1
+        end
+        local seal = type(now) == "table" and now.seal
+        if not on.adrenaline or not seal or seal.pressed or os.clock() - triedAt < 0.2 then return end
+        local open = os.clock() - seal.at
+        local closes = (seal.n == 3 and seal.d or 0) + seal.w
+        if open >= (seal.n == 3 and closes or math.min(react, closes)) and open <= closes + (seal.l or 0) then
+            triedAt = os.clock()
+            outside(Adrenaline.tap, seal.id)
+        end
+    end)
+end))
+UI:loop(0.25, function()
+    local left = rushSeen and rushSeen.at + rushSeen.dur - os.clock() or 0
+    rushInfo.setMany({ now = left > 0 and ("x%d, %d s"):format(rushSeen.n, math.ceil(left)) or "-", caught = tostring(caught) })
+end)
 local again = tabTrain:addGroup("Rebirth", true)
 local nextUp = again:addStatGrid({ { id = "now", label = "Rebirth", value = "-" }, { id = "level", label = "Level needed", value = "-" } }, 2)
 toggle(again, "Auto Rebirth", "Rebirths at the barbell when it is full and your level is high enough. Strength starts over, level, gear and cash stay.", "rebirth")
@@ -161,10 +201,6 @@ local function strengthNow()
         part = need > 0 and math.clamp(have / need, 0, 1) or 0, last = rebirth >= (Rebirths.MaxRebirth or 50) }
 end
 local function full(s) return s.cap > 0 and s.strength >= s.cap and not s.last end
-local function atBarbell()
-    local name = mine("Training")
-    return type(name) == "string" and name ~= "" and name or nil
-end
 local function inLobby()
     return mine("Zone") ~= "Arena" and mine("Sparring") ~= true and mine("TrainRoom") ~= true
 end
