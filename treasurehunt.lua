@@ -35,7 +35,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Treasure Hunt",
     subtitle     = "Digs, sells and rebirths for you",
-    version      = "v1.2",
+    version      = "v1.3",
     glyph        = "T",
     theme        = "obsidian",
     configFolder = "TreasureHuntSimulator",
@@ -92,6 +92,12 @@ local function parts()
     if not (hum and root) or hum.Health <= 0 then return nil end
     return char, hum, root
 end
+
+-- Hide From Players puts your character into solid sand for the moment the server is told where you are.
+-- While it stands there, at = that spot and real = where you really are
+local away = { at = nil, real = nil, root = nil }
+local function isAway(root) return away.at ~= nil and away.root == root and (root.Position - away.at).Magnitude < 0.05 end
+local function realPos(root) return isAway(root) and away.real.Position or root.Position end
 
 -- Your numbers. The server sends 45 values in a fixed order; these are the ones the game's own menus read.
 local me = nil
@@ -283,7 +289,7 @@ end))
 local function goTo(pos)
     local _, _, root = parts()
     if not root then return end
-    if (root.Position - pos).Magnitude > 20 then settle = os.clock() + 0.3 end
+    if (realPos(root) - pos).Magnitude > 20 then settle = os.clock() + 0.3 end
     spot = pos
 end
 
@@ -312,6 +318,81 @@ end
 local function diggable(b) return b.Parent == Sand and b:FindFirstChild("Health") and not b:FindFirstChild("Rock") end
 
 local REACH = 47 -- the server says 50
+
+-- Where others see you while Hide From Players is on: a place with sand or rock on all six sides
+local AROUND_YOU = {}
+for x = -4, 4 do for y = -4, 4 do for z = -4, 4 do
+    local v = Vector3.new(x, y, z) * 6
+    if v.Magnitude <= 27 then table.insert(AROUND_YOU, v) end
+end end end
+table.sort(AROUND_YOU, function(a, b) return a.Magnitude < b.Magnitude end)
+local function closed(pos)
+    if pos.Y > -8 or gone[tostring(pos)] then return false end
+    for i = 1, 6 do if gone[tostring(pos + SIDES[i])] then return false end end
+    return true
+end
+local hideAt, hideFrom, hideTime = nil, nil, 0
+local function hidingPlace(pos) -- nil when everything around you is dug out
+    local mine = pos.Y < 12 and mineAt(pos)
+    if not mine then return Vector3.new(pos.X, math.min(-12, pos.Y - 14), pos.Z) end -- under the ground, close enough to sell
+    if hideFrom == pos and os.clock() - hideTime < 0.03 then return hideAt end -- asked for every block, so not worked out each time
+    hideTime = os.clock()
+    if hideAt and (hideFrom - pos).Magnitude < 3 and closed(hideAt) then
+        hideFrom = pos
+        return hideAt
+    end
+    local function snap(n, zero) return zero + math.floor((n - zero) / 6 + 0.5) * 6 end
+    local cell = Vector3.new(snap(pos.X, mine.start.X - 27), math.min(3.5, snap(pos.Y, 3.5)), snap(pos.Z, mine.start.Z - 27))
+    hideAt, hideFrom = nil, pos
+    for _, v in ipairs(AROUND_YOU) do
+        if closed(cell + v) then hideAt = cell + v break end
+    end
+    return hideAt
+end
+local reports = {} -- what the server was told lately
+local function comeBack()
+    local root, at = away.root, away.at
+    if not at then return end
+    if root.Parent and isAway(root) then -- else something moved you meanwhile, and that counts
+        root.CFrame = away.real
+        root.AssemblyLinearVelocity, root.AssemblyAngularVelocity = away.speed, away.spin
+    end
+    away.at, away.real, away.root = nil, nil, nil
+end
+local function goAway()
+    if away.at or not on.hide or not UI:isAlive() then return end
+    local _, hum, root = parts()
+    if not root or root.Anchored or hum.SeatPart then return end
+    local place = hidingPlace(root.Position)
+    table.insert(reports, { os.clock(), place or root.Position })
+    while os.clock() - reports[1][1] > 0.25 do table.remove(reports, 1) end
+    if not place then return end
+    away.real, away.speed, away.spin, away.root = root.CFrame, root.AssemblyLinearVelocity, root.AssemblyAngularVelocity, root
+    root.CFrame = CFrame.new(place.X, place.Y, place.Z)
+    root.AssemblyLinearVelocity, root.AssemblyAngularVelocity = Vector3.zero, Vector3.zero
+    away.at = place
+end
+-- After everything else in a frame, and back before the next picture is drawn: you notice nothing yourself
+UI:track(RunService.Heartbeat:Connect(function() if on.hide then task.defer(goAway) end end))
+RunService:BindToRenderStep("TreasureHuntHide", 0, comeBack)
+UI:track(RunService.Stepped:Connect(comeBack)) -- no pictures are drawn while the window is minimized
+UI:onUnload(function()
+    RunService:UnbindFromRenderStep("TreasureHuntHide")
+    comeBack()
+end)
+local function inReach(pos) -- from where you are and from where the server sees you
+    if (pos - spot).Magnitude > REACH then return false end
+    local place = on.hide and hidingPlace(spot)
+    return not place or (pos - place).Magnitude <= REACH
+end
+local function serverSees(pos) -- close enough to every place it was told in the last moment
+    if not on.hide then return true end
+    for _, rep in ipairs(reports) do
+        if os.clock() - rep[1] < 0.25 and (pos - rep[2]).Magnitude > 49 then return false end
+    end
+    return true
+end
+
 local filter = OverlapParams.new()
 filter.FilterType = Enum.RaycastFilterType.Include
 filter.FilterDescendantsInstances = { Sand }
@@ -319,7 +400,7 @@ filter.MaxParts = 600
 local function near()
     local list = {}
     for _, b in ipairs(workspace:GetPartBoundsInRadius(spot, REACH, filter)) do
-        if diggable(b) and (b.Position - spot).Magnitude <= REACH then table.insert(list, b) end
+        if diggable(b) and inReach(b.Position) then table.insert(list, b) end
     end
     return list
 end
@@ -382,7 +463,7 @@ area:addDropdown("Area", "Auto Chest stays inside it.", areaNames, 1, function(v
 area:addButton("Spot", "For Around a spot. Without it, the spot is where you stood when you turned Auto Chest on.", "Set Here", function()
     local _, _, root = parts()
     if not root then return end
-    zone.center = root.Position
+    zone.center = realPos(root)
     UI:setFlag("chestArea", AROUND)
     UI:notify("Spot set", ("Auto Chest stays within %d studs of here."):format(zone.size), "success", 5)
 end)
@@ -439,7 +520,7 @@ local function sell()
     local _, _, root = parts()
     if not (hut and root) then return false end
     doing = "Selling"
-    local from, collapse = root.Position, collapsed
+    local from, collapse = realPos(root), collapsed
     goTo(hut.sell)
     task.wait(0.25)
     local t, done = os.clock(), false
@@ -506,7 +587,7 @@ end
 local function buy(item)
     doing = "Buying " .. item.name
     local _, _, root = parts()
-    local from, collapse = root.Position, collapsed
+    local from, collapse = realPos(root), collapsed
     if item.island then
         for _, m in ipairs(MINES) do
             if m.name == item.island.Name then goTo(m.sell) task.wait(0.4) end
@@ -695,7 +776,7 @@ local function nextChest()
         if mine and inArea(b.Position, mine) and unlocked(mine) then
             local sec, rest = chestTime(b)
             if sec and rest > 0 then
-                local travel = spot and (b.Position - spot).Magnitude <= REACH and 0 or 0.5
+                local travel = spot and inReach(b.Position) and 0 or 0.5
                 local s = ((value(b, "RubyReward") or 0) + 1) / (sec + travel + 0.05)
                 if lastTry[1] == b and limit - lastTry[2] < 5 then s *= 3 end -- finish what it started
                 if not score or s > score then best, score = b, s end
@@ -798,7 +879,7 @@ local function huntChests()
     if b then
         lastTry = { b, os.clock() }
         doing = "Opening a " .. (value(b, "Mat") or "chest")
-        if not spot or (b.Position - spot).Magnitude > REACH then goTo(openCell(b)) end
+        if not spot or not inReach(b.Position) then goTo(openCell(b)) end
         return b
     end
     if on.findMore then return uncover() end
@@ -906,7 +987,7 @@ local lastShop, warned = 0, false
 local function step()
     local _, _, root = parts()
     if not (ready and me and root) then return end
-    if busy() and not home then home, homeCollapse = root.Position, collapsed end
+    if busy() and not home then home, homeCollapse = realPos(root), collapsed end
     if not busy() then
         if home then letGo(dive ~= nil and dive.collapse == collapsed) end -- the depth digger leaves you at the bottom
         doing = (on.sell or on.rebirth or on.shovels or on.pets) and "Waiting for you to dig" or "Off"
@@ -944,7 +1025,7 @@ local function step()
     local b
     if on.depth then b = digDown() elseif on.autoChest then b = huntChests() else b = digSand() end
     if not on.depth then dive = nil end
-    if b and spot and os.clock() >= settle and (b.Position - spot).Magnitude <= REACH + 1 then hit(tool, b) end
+    if b and spot and os.clock() >= settle and inReach(b.Position) and serverSees(b.Position) then hit(tool, b) end
 end
 local problem
 UI:loop(0.03, function()
@@ -985,7 +1066,7 @@ UI:loop(1, function()
         local mine = mineAt(b.Position)
         if mine and unlocked(mine) and inArea(b.Position, mine) then inside += 1 end
     end
-    local depth = root and math.max(0, math.floor(3.5 - root.Position.Y))
+    local depth = root and math.max(0, math.floor(3.5 - realPos(root).Y))
     if depth then deepest = math.max(deepest, depth) end
     table.insert(lastDepths, depth or 0)
     if #lastDepths > 6 then table.remove(lastDepths, 1) end
@@ -1092,7 +1173,7 @@ UI:loop(0.4, function()
             local rubies = value(b, "RubyReward") or 0
             all += 1
             total += rubies
-            local away = root and (b.Position - root.Position).Magnitude or math.huge
+            local away = root and (b.Position - realPos(root)).Magnitude or math.huge
             if on.seeChests and rubies >= leastRubies and away <= seeRange then table.insert(list, { b, away, rubies }) end
         end
     end
@@ -1139,7 +1220,7 @@ end
 local lastDig
 UI:loop(0.5, function() -- remembers the last place under the ground
     local _, _, root = parts()
-    if root and root.Position.Y < -8 then lastDig = { pos = root.Position, collapse = collapsed } end
+    if root and realPos(root).Y < -8 then lastDig = { pos = realPos(root), collapse = collapsed } end
 end)
 trips:addButtonRow("Go To", "Sell hut, shop, or the bottom of that mine.", {
     { text = "Sell", style = "accent", callback = function() local m = tripMine() if m then trip(m.sell) end end },
@@ -1159,6 +1240,24 @@ trips:addButtonRow("Go To", "Sell hut, shop, or the bottom of that mine.", {
 trips:addButton("Last Digging Spot", "Back to where you were last under the ground.", "Go", function()
     if not lastDig or lastDig.collapse ~= collapsed then return UI:notify("No spot yet", "Dig somewhere first. A collapse clears it.", "info") end
     trip(lastDig.pos)
+end)
+
+local hiding = tabMove:addGroup("Hide From Players", true)
+toggle(hiding, "Hide From Players", "Others see you inside solid sand or under the ground, so not at all. You notice nothing, and the farm keeps working.", "hide", false, function(v)
+    reports, hideAt, hideFrom = {}, nil, nil
+    if not v then return end
+    local ok, mode = pcall(function() return workspace.AuthorityMode end)
+    if ok and typeof(mode) == "EnumItem" and mode.Name == "Server" then
+        UI:notify("Does nothing in this server", "The server decides where you are here, so it can't be told anything else.", "warning", 6)
+    end
+end)
+local hideInfo = hiding:addStatGrid({ { id = "state", label = "Hidden", value = "No" }, { id = "away", label = "Others have you", value = "-" } }, 2)
+UI:loop(0.5, function()
+    local _, _, root = parts()
+    local last = on.hide and reports[#reports]
+    local place = root and last and os.clock() - last[1] < 0.5 and hidingPlace(realPos(root))
+    hideInfo.setMany({ state = place and "Yes" or on.hide and "No solid sand near you" or "No",
+        away = place and math.floor((place - realPos(root)).Magnitude) .. " studs away" or "-" })
 end)
 
 local walk = tabMove:addGroup("Walk Speed", true)
