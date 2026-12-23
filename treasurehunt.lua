@@ -35,7 +35,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Treasure Hunt",
     subtitle     = "Digs, sells and rebirths for you",
-    version      = "v1.6",
+    version      = "v1.7",
     glyph        = "T",
     theme        = "obsidian",
     configFolder = "TreasureHuntSimulator",
@@ -1151,6 +1151,20 @@ if #crateNames > 0 then
 end
 crates:addDropdown("Crate Goal", "While Buy and Open is on, this picks the crate and stops when you have it.", goalNames, 1, function(_, i) goal = i or goal end, "crateGoal")
 local goalInfo = crates:addBanner("No goal. Buys the crate you picked.", "info")
+on.batch = 25
+do
+    local warn
+    local function tell()
+        warn.Text = on.batch > 25 and "Low frame rate: the game can get choppy while it opens this many. Go lower if it bothers you."
+            or "More at a time is faster, but lowers your frame rate while it opens. A crate goal uses 10 at most."
+    end
+    crates:addSlider("Crates at a Time", "How many it buys and opens in one go.", 1, 100, on.batch, function(v)
+        on.batch = math.clamp(math.floor(v), 1, 100)
+        if warn then tell() end
+    end, { step = 1, flag = "crateBatch" })
+    warn = crates:addBanner("", "warning")
+    tell()
+end
 crates:addNumberBox("Keep Rubies", "Stops buying before you have fewer than this.", 0, 100000000, keep, function(v) keep = v end, { step = 100, flag = "keepRubies" })
 crates:addNumberBox("Keep Coins", "The same for crates that cost coins.", 0, 1e15, keepCoins, function(v) keepCoins = v end, { step = 1000000, flag = "keepCoins" })
 toggle(crates, "Open the Ones I Have", "Opens every crate you already own, one by one.", "openCrates")
@@ -1222,7 +1236,7 @@ UI:loop(0.5, function()
         poll() -- fresh numbers: a rebirth or a shovel may just have cost you something
         if not on.buyCrates then return end
         pays = math.floor(wanted.rubies and (me.rubies - keep) / wanted.rubies or (me.coins - keepCoins) / wanted.coins)
-        pays = math.min(pays, goal > 1 and 10 or 25) -- fewer for a goal, so little is left over when you reach it
+        pays = math.min(pays, goal > 1 and math.min(10, on.batch) or on.batch) -- fewer for a goal, so little is left over when you reach it
     end
     if not open and pays > 0 then
         local before = tonumber(me.raw[wanted[2]]) or 0
@@ -1239,7 +1253,7 @@ UI:loop(0.5, function()
     local before = tonumber(me.raw[open[2]]) or 0
     local flag = wanted and "buyCrates" or "openCrates"
     local sentNow = 0
-    for _ = 1, math.min(before, 25) do -- one by one is all the server takes, but it keeps up with ten a second
+    for _ = 1, math.min(before, on.batch) do -- one by one is all the server takes, but it keeps up with ten a second
         if not (on[flag] and UI:isAlive()) then break end
         Events.SendOpenCrate:FireServer(open.obj)
         sentNow += 1
