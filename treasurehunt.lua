@@ -1,0 +1,1057 @@
+-- Treasure Hunt Simulator hub, made with Cool GUI. Loaded by hub.lua.
+--
+-- How the game works, read from its own scripts and tried on a live account (2026-12-23):
+--   Sand blocks have health. Every hit gives as much sand as the health it takes away, so weak blocks near the
+--     surface waste most of a hit. Health grows with depth and differs per mine.
+--   A hit = your shovel + your pet + a bonus that stays (9,230 on the account it was tried on).
+--   The server takes hits up to 50 studs away, also through sand, as fast as the shovel's own speed. You must hold it.
+--     With the Quick Dig pass no shovel is slower than once per second.
+--   Sand is worth what the hut pays where you SELL it, not where you dug it. You have to stand on the sell pad.
+--   Shops and crates work from anywhere.
+--   Rebirth: costs (rebirths ^ 1.5 + 1) * 500,000 coins and gives +0.5x sand and chest value and 50 rubies.
+--     It takes your coins, sand, backpacks, shovels AND pets (the game's own text leaves the pets out).
+--   Breaking a block shows the ones around it. One in twenty is a chest, and deeper means better chests.
+--   Every 30 minutes the mines collapse and fill up again.
+-- Left alone on purpose: AdminAction, trading, and everything that costs Robux.
+
+local env = (type(getgenv) == "function" and getgenv()) or _G
+local shared = env._UniversalHub -- set by hub.lua, which keeps a copy of every download for when GitHub is down
+local function download(url) return shared and shared.get(url) or game:HttpGet(url, true) end
+local CoolGUI = loadstring(download("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.12/library.lua"))()
+local HUB_URL = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/hub.lua"
+local DEFAULT_HUB = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/universal.lua"
+local HOP_URL = "https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.12/addons/serverhop.lua"
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local LocalPlayer = Players.LocalPlayer
+
+local UI = CoolGUI.new({
+    title        = "Treasure Hunt",
+    subtitle     = "Digs, sells and rebirths for you",
+    version      = "v1.0",
+    glyph        = "T",
+    theme        = "obsidian",
+    configFolder = "TreasureHuntSimulator",
+    toggleKey    = Enum.KeyCode.RightShift,
+})
+local catMain, catWorld, catMisc = UI:addCategory("Main"), UI:addCategory("World"), UI:addCategory("Misc")
+local tabFarm = UI:addTab("Farm", catMain, { icon = "coin" })
+local tabSpend = UI:addTab("Rebirth and Shop", catMain, { icon = "chart" })
+local tabCrates = UI:addTab("Crates", catMain, { icon = "box" })
+local tabChests = UI:addTab("See Chests", catWorld, { icon = "eye" })
+local tabMove = UI:addTab("Movement", catWorld, { icon = "map" })
+local tabTools = UI:addTab("Tools", catMisc, { icon = "sliders" })
+local tabSettings = UI:addTab("Settings", catMisc, { icon = "gear" })
+
+-- === THE GAME ===
+local Events = ReplicatedStorage:FindFirstChild("Events")
+local Sand = workspace:FindFirstChild("SandBlocks")
+local Gone = workspace:FindFirstChild("DestroyedLocations")
+local Islands = ReplicatedStorage:FindFirstChild("Islands")
+local Shovels, Pets = ReplicatedStorage:FindFirstChild("Shovels"), ReplicatedStorage:FindFirstChild("Pets")
+local ready = Events and Sand and Gone and Islands and Shovels and Pets and Events:FindFirstChild("GetStats") and true or false
+if not ready then
+    UI:notify("The game changed", "This hub can't find the game's mines or requests any more, so the farm won't work.", "danger", 15)
+end
+
+local on = {} -- which switches are on
+local function toggle(group, title, desc, flag, default, changed)
+    on[flag] = default or false
+    return group:addToggle(title, desc, default or false, function(v)
+        on[flag] = v
+        if changed then changed(v) end
+    end, flag)
+end
+local function value(obj, name)
+    local v = obj and obj:FindFirstChild(name)
+    return v and v.Value
+end
+local function short(n)
+    n = tonumber(n) or 0
+    for _, s in ipairs({ { 1e15, "Qa" }, { 1e12, "T" }, { 1e9, "B" }, { 1e6, "M" }, { 1e3, "K" } }) do
+        if math.abs(n) >= s[1] then return ("%.2f%s"):format(n / s[1], s[2]) end
+    end
+    return tostring(math.floor(n))
+end
+local function clock(sec)
+    sec = math.max(0, math.floor(sec))
+    if sec >= 3600 then return ("%dh %dm"):format(sec // 3600, sec % 3600 // 60) end
+    return ("%d:%02d"):format(sec // 60, sec % 60)
+end
+local function parts()
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not (hum and root) or hum.Health <= 0 then return nil end
+    return char, hum, root
+end
+
+-- Your numbers. The server sends 45 values in a fixed order; these are the ones the game's own menus read.
+local me = nil
+local earned, gems = 0, 0 -- since the hub opened
+local asked, answered = 0, 0
+local function set(list) -- names as keys, whichever way the server sends them
+    local out = {}
+    for k, v in pairs(type(list) == "table" and list or {}) do out[type(k) == "number" and v or k] = true end
+    return out
+end
+local function poll()
+    if not ready then return false end
+    asked += 1
+    local mine = asked
+    local s = table.pack(pcall(function() return Events.GetStats:InvokeServer() end))
+    if not s[1] or type(s[2]) ~= "number" or type(s[8]) ~= "number" or mine < answered then return false end
+    answered = mine
+    table.remove(s, 1)
+    local now = {
+        rebirths = s[1], sand = tonumber(s[2]) or 0, bag = s[3], shovel = s[4], pet = s[5], coins = s[7], rubies = tonumber(s[15]) or 0,
+        owned = set(s[38]), passes = set(s[39]), islands = set(s[42]), totalSand = tonumber(s[9]) or 0, raw = s,
+    }
+    if me then
+        earned += math.max(0, now.coins - me.coins)
+        gems += math.max(0, now.rubies - me.rubies)
+    end
+    me = now
+    return true
+end
+UI:loop(0.6, poll)
+
+local function has(pass) return me and me.passes[pass] or false end
+local function worth() return (1 + 0.5 * me.rebirths) * (has("VIP") and 2 or 1) end -- what your rebirths and VIP multiply by
+local function rebirthCost() return math.floor((me.rebirths ^ 1.5 + 1) * 500000) end
+local function storage()
+    if has("Infinite Inventory") or me.bag == "Infinite" then return math.huge end
+    local bags = ReplicatedStorage:FindFirstChild("Backpacks")
+    return value(bags and bags:FindFirstChild(me.bag), "Storage") or 10
+end
+
+-- Mines
+local MINES = {}
+for _, island in ipairs(Islands and Islands:GetChildren() or {}) do
+    local start, sell = island:FindFirstChild("StartPos"), value(island, "SellCF")
+    if start and sell then
+        table.insert(MINES, {
+            name = island.Name, folder = island, start = start.Position, sell = sell.Position + Vector3.new(0, 4, 0),
+            shop = value(island, "UpgradeCF"), pay = value(island, "CoinsPerSand") or 0, hard = value(island, "SandHealthMulti") or 1,
+        })
+    end
+end
+table.sort(MINES, function(a, b) return a.hard < b.hard end)
+local function unlocked(mine)
+    if not me then return false end
+    if me.islands[mine.name] then return true end
+    local needs = mine.folder:FindFirstChild("Requirements")
+    for _, need in ipairs(needs and needs:GetChildren() or {}) do
+        local fine = false
+        if need.Name == "TotalSand" then fine = me.totalSand >= need.Value
+        elseif need.Name == "Rebirths" then fine = me.rebirths >= need.Value
+        elseif need.Name == "Gamepass" then fine = has(need.Value) end
+        if not fine then return false end
+    end
+    return true
+end
+local function bestHut()
+    local best
+    for _, m in ipairs(MINES) do if unlocked(m) and (not best or m.pay > best.pay) then best = m end end
+    return best
+end
+local function sandPrice() -- coins for one sand at your best hut
+    local hut = bestHut()
+    return hut and hut.pay * worth() or 1
+end
+local function mineAt(pos)
+    for _, m in ipairs(MINES) do
+        if math.abs(pos.X - m.start.X) <= 31 and math.abs(pos.Z - m.start.Z) <= 31 then return m end
+    end
+end
+
+-- Which places are known: a block is there, or it was dug out. The game names both after their position.
+local known, gone, chests = {}, {}, {}
+local function addBlock(b)
+    known[b.Name] = true
+    if b:FindFirstChild("Reward") then chests[b] = true end
+end
+local collapsed = 0
+if ready then
+    for _, b in ipairs(Sand:GetChildren()) do addBlock(b) end
+    for _, v in ipairs(Gone:GetChildren()) do known[v.Name], gone[v.Name] = true, true end
+    UI:track(Sand.ChildAdded:Connect(function(b)
+        known[b.Name] = true
+        task.defer(function() if b.Parent == Sand then addBlock(b) end end)
+    end))
+    UI:track(Sand.ChildRemoved:Connect(function(b)
+        chests[b] = nil
+        if not gone[b.Name] then known[b.Name] = nil end
+    end))
+    UI:track(Gone.ChildAdded:Connect(function(v) known[v.Name], gone[v.Name] = true, true end))
+    UI:track(Gone.ChildRemoved:Connect(function(v)
+        gone[v.Name] = nil
+        if not Sand:FindFirstChild(v.Name) then known[v.Name] = nil end
+    end))
+    local left = workspace:FindFirstChild("Settings") and workspace.Settings:FindFirstChild("TimeUntilCollapse")
+    if left then
+        local last = left.Value
+        UI:track(left.Changed:Connect(function()
+            if left.Value > last + 5 then collapsed += 1 end
+            last = left.Value
+        end))
+    end
+end
+
+-- === HITS ===
+local SKIP = { ["Black Hole"] = true, Scythe = true, ["Lightning Bolt"] = true, Teleporter = true, ["Dark Pegasus"] = true } -- cost Robux
+local TOOLS, PETS = {}, {}
+for _, f in ipairs(Shovels and Shovels:GetChildren() or {}) do
+    local tool = f:FindFirstChildOfClass("Tool")
+    local c = tool and tool:FindFirstChild("Configurations")
+    local price = value(f, "Price")
+    if c and price and not SKIP[f.Name] and value(c, "ToolType") ~= "Bomb" then
+        TOOLS[f.Name] = { name = f.Name, price = price, dig = value(c, "BlockDamage") or 1, speed = value(c, "AttackLength") or 2,
+            auto = value(c, "ToolType") == "AutoDig", island = value(f, "Island"), kind = "shovel" }
+    end
+end
+for _, f in ipairs(Pets and Pets:GetChildren() or {}) do
+    local price = value(f, "Price")
+    if price and not SKIP[f.Name] then
+        PETS[f.Name] = { name = f.Name, price = price, dig = value(f, "DigPowerBoost") or 0, island = value(f, "Island"), kind = "pet" }
+    end
+end
+
+local bonus = 0 -- the part of your dig power that neither shovel nor pet explains, learned from the first hits
+local function petPower() return me and value(Pets:FindFirstChild(me.pet or ""), "DigPowerBoost") or 0 end
+local function pause(speed) return has("Quick Dig") and math.min(speed, 1) or speed end -- seconds between two hits
+local function held() -- the shovel in your hand, equips it when it is in the backpack
+    local char, hum = parts()
+    if not char then return nil end
+    local tool = char:FindFirstChildOfClass("Tool")
+    if tool and tool:FindFirstChild("RemoteClick") then return tool end
+    local bag = LocalPlayer:FindFirstChildOfClass("Backpack") or LocalPlayer:FindFirstChild("Backpack")
+    local first
+    for _, t in ipairs(bag and bag:GetChildren() or {}) do
+        if t:IsA("Tool") and t:FindFirstChild("RemoteClick") then
+            if me and t.Name == me.shovel then first = t break end
+            first = first or t
+        end
+    end
+    if first then hum:EquipTool(first) end
+    return nil
+end
+local function config(tool, name) return value(tool:FindFirstChild("Configurations"), name) end
+
+-- Damage that is on its way: the server answers a moment later, and a second hit on a finished block is a wasted one
+local sent = setmetatable({}, { __mode = "k" })
+local power = 1 -- what one hit takes right now
+local seenBonus
+local function left(b)
+    local health = b:FindFirstChild("Health")
+    if not health then return 0 end
+    local h, s = health.Value, sent[b]
+    if s then
+        if h < s.seen then
+            local drop = s.seen - h
+            local extra = drop - s.base
+            if extra >= 0 and extra == seenBonus then bonus = extra end -- twice the same: that is it
+            if s.count == 1 then seenBonus = extra end
+            s.count, s.seen = math.max(0, s.count - math.max(1, math.floor(drop / power + 0.5))), h
+        end
+        if os.clock() - s.time > 1.2 then s.count = 0 end
+        return h - s.count * power, h
+    end
+    return h, h
+end
+
+local spot, settle = nil, 0 -- where the farm keeps you, and when the server knows you are there
+UI:track(RunService.Heartbeat:Connect(function()
+    if not spot then return end
+    local _, _, root = parts()
+    if not root then return end
+    root.CFrame = CFrame.new(spot.X, spot.Y, spot.Z)
+    root.AssemblyLinearVelocity = Vector3.zero
+end))
+local function goTo(pos)
+    local _, _, root = parts()
+    if not root then return end
+    if (root.Position - pos).Magnitude > 20 then settle = os.clock() + 0.3 end
+    spot = pos
+end
+
+local SIDES = { Vector3.new(0, 6, 0), Vector3.new(6, 0, 0), Vector3.new(-6, 0, 0), Vector3.new(0, 0, 6), Vector3.new(0, 0, -6), Vector3.new(0, -6, 0) }
+local around = setmetatable({}, { __mode = "k" }) -- names of the six places next to a block
+local function neighbors(b)
+    local list = around[b]
+    if not list then
+        list = {}
+        for i, side in ipairs(SIDES) do list[i] = tostring(b.Position + side) end
+        around[b] = list
+    end
+    return list
+end
+local function openCell(b) -- a dug out place next to it, so you don't stand in the sand
+    for i, name in ipairs(neighbors(b)) do
+        if gone[name] then return b.Position + SIDES[i] end
+    end
+    return b.Position + SIDES[1]
+end
+local function layer(y) return (3.5 - y) / 6 end
+local function diggable(b) return b.Parent == Sand and b:FindFirstChild("Health") and not b:FindFirstChild("Rock") end
+
+local REACH = 47 -- the server says 50
+local filter = OverlapParams.new()
+filter.FilterType = Enum.RaycastFilterType.Include
+filter.FilterDescendantsInstances = { Sand }
+filter.MaxParts = 600
+local function near()
+    local list = {}
+    for _, b in ipairs(workspace:GetPartBoundsInRadius(spot, REACH, filter)) do
+        if diggable(b) and (b.Position - spot).Magnitude <= REACH then table.insert(list, b) end
+    end
+    return list
+end
+
+-- === FARM TAB ===
+local start = tabFarm:addGroup("Start", true)
+start:addButtonRow("Whole Farm", "Digs, sells and buys shovels. Rebirth has its own switch in the next tab.", {
+    { text = "All On", style = "accent", callback = function()
+        for _, flag in ipairs({ "dig", "sell", "shovels" }) do UI:setFlag(flag, true) end
+        UI:notify("Farm is running", "It moves you around by itself. All Off puts you back.", "success", 6)
+    end },
+    { text = "All Off", callback = function()
+        for _, flag in ipairs({ "dig", "autoChest", "sell", "shovels", "pets", "rebirth" }) do UI:setFlag(flag, false) end
+    end },
+})
+local now = tabFarm:addGroup("Right Now", true)
+local numbers = now:addStatGrid({
+    { id = "doing", label = "Now", value = "Off" },
+    { id = "coins", label = "Coins", value = "-" },
+    { id = "sand", label = "Sand you carry", value = "-" },
+    { id = "income", label = "Coins per minute", value = "-" },
+    { id = "rubies", label = "Rubies per minute", value = "-" },
+    { id = "collapse", label = "Mine collapses in", value = "-" },
+}, 3)
+
+local digging = tabFarm:addGroup("Dig and Sell", true)
+toggle(digging, "Auto Dig", "Digs the sand that fills your backpack fastest, at the bottom of the mine.", "dig")
+toggle(digging, "Dig Deeper", "Makes its own way down, because deep sand gives more per hit.", "deeper", true)
+toggle(digging, "Chests First", "Takes chests in reach before sand. With Auto Rebirth on, only the quick ones.", "chestsFirst", true)
+local AUTO = "Best for you"
+local names, chosenMine = { AUTO }, AUTO
+for _, m in ipairs(MINES) do table.insert(names, m.name) end
+digging:addDropdown("Mine", "Where to dig. It always sells at the hut that pays you most.", names, 1, function(v) chosenMine = v end, "mine")
+toggle(digging, "Auto Sell", "Goes to the sell hut and straight back. Also works while you dig by hand.", "sell")
+local sellEvery = 30
+digging:addSlider("Sell Every", "Sooner when your backpack is full or a rebirth is ready.", 5, 300, sellEvery, function(v) sellEvery = v end,
+    { step = 5, suffix = " s", flag = "sellEvery" })
+
+local hunt = tabFarm:addGroup("Chests and Rubies", true)
+toggle(hunt, "Auto Chest", "Goes to every chest in all your mines and leaves sand alone. Best for rubies.", "autoChest")
+toggle(hunt, "Uncover More Chests", "When none are left, digs down quickly to find new ones.", "findMore", true)
+local longest = 60
+hunt:addSlider("Longest Chest", "Skips chests that take longer than this to open.", 2, 180, longest, function(v) longest = v end,
+    { step = 1, suffix = " s", flag = "longest" })
+
+-- === REBIRTH AND SHOP TAB ===
+local again = tabSpend:addGroup("Rebirth", true)
+again:addBanner("A rebirth takes your coins, sand, backpacks, shovels and pets. You keep rubies, skins, hats and mines.", "warning")
+toggle(again, "Auto Rebirth", "As soon as you can pay, again and again. Needs Auto Sell, and Auto Dig to go on.", "rebirth", false, function(v)
+    if v then UI:notify("Auto Rebirth is on", "It takes your coins, shovels and pets as soon as you can pay.", "warning", 8) end
+end)
+local bar = again:addProgressBar("Next Rebirth", "Your coins and the sand you carry.", 0)
+local counts = again:addStatGrid({
+    { id = "rebirths", label = "Rebirths", value = "-" },
+    { id = "worth", label = "Sand and chest value", value = "-" },
+    { id = "done", label = "Done by this hub", value = "0" },
+}, 3)
+local shop = tabSpend:addGroup("Shop", true)
+toggle(shop, "Auto Buy Shovels", "The best one you can pay for with coins. Never the Robux ones.", "shovels")
+toggle(shop, "Auto Buy Pets", "Pets add dig power. A rebirth takes them, so then it only buys what pays off.", "pets")
+local gear = shop:addStatGrid({
+    { id = "shovel", label = "Shovel", value = "-" }, { id = "pet", label = "Pet", value = "-" }, { id = "power", label = "Sand per hit", value = "-" },
+}, 3)
+
+-- === THE FARM ===
+local failed, lastSell, carrying, soldOut = {}, os.clock(), false, 0
+local rebirthsDone = 0
+local doing = "Off"
+local home, homeCollapse -- where you were when the farm took over
+local function busy() return on.dig or on.autoChest end
+local function waitFor(sec, check) -- asks the server again until it is so
+    local t = os.clock()
+    repeat
+        task.wait(0.1)
+        if not UI:isAlive() then return false end
+        poll()
+        if me and check() then return true end
+    until os.clock() - t > sec
+    return false
+end
+
+local function comeBack(from, collapse) -- after a trip that was not part of digging: where you stood before
+    if busy() then return end
+    if collapse == collapsed then goTo(from) task.wait(0.25) end
+    if not busy() then spot = nil end
+end
+
+local function sell()
+    local hut = bestHut()
+    local _, _, root = parts()
+    if not (hut and root) then return false end
+    doing = "Selling"
+    local from, collapse = root.Position, collapsed
+    goTo(hut.sell)
+    task.wait(0.25)
+    local t, done = os.clock(), false
+    repeat
+        Events.AreaSell:FireServer()
+        task.wait(0.1)
+        poll()
+        done = me.sand <= 0
+    until done or os.clock() - t > 4 or not UI:isAlive()
+    lastSell, carrying = os.clock(), false
+    if not done and UI:isAlive() then
+        soldOut = os.clock() + 20
+        UI:notify("Could not sell", "The hut did not take your sand. Trying again in 20 seconds.", "warning", 6)
+    end
+    if not home then comeBack(from, collapse) end
+    return done
+end
+
+local function speedOf(t, pet) -- sand per second with this shovel, when the blocks are strong enough
+    return (t.dig + pet + bonus) / pause(t.speed) * (t.auto and 0.95 or 1)
+end
+local function offers()
+    local list = {}
+    local current = TOOLS[me.shovel]
+    if not current then return list, nil end
+    local pet = petPower()
+    local function add(item, rate)
+        if me.owned[item.name] or (failed[item.name] or 0) > os.clock() then return end
+        if item.island then
+            local mine
+            for _, m in ipairs(MINES) do if m.name == item.island.Name then mine = m end end
+            if not (mine and unlocked(mine)) then return end
+        end
+        table.insert(list, { item = item, rate = rate })
+    end
+    if on.shovels then for _, t in pairs(TOOLS) do add(t, speedOf(t, pet)) end end
+    if on.pets then for _, p in pairs(PETS) do add(p, speedOf(current, p.dig)) end end
+    return list, speedOf(current, pet)
+end
+local function plan() -- what to buy next, if anything
+    local list, rate = offers()
+    if not rate then return nil end
+    local price = sandPrice()
+    local rich = me.coins + (on.sell and me.sand * price or 0)
+    local best, score
+    if on.rebirth then -- only what brings the next rebirth closer: everything you buy is gone after it
+        local need = rebirthCost()
+        score = math.max(0, need - rich) / (price * rate)
+        for _, o in ipairs(list) do
+            local cost = o.item.price
+            local t = math.max(0, cost - rich) / (price * rate) + 1.8 + math.max(0, need - math.max(0, rich - cost)) / (price * o.rate)
+            if t < score - 0.3 then best, score = o.item, t end
+        end
+        return best, rich
+    end
+    score = rate
+    for _, o in ipairs(list) do
+        local cost = o.item.price
+        local pays = cost <= me.coins or (cost <= rich and o.rate > rate * 1.3) -- a much better one is worth selling for first
+        if pays and o.rate > score and (o.rate > rate * 1.03 or cost < me.coins / 4) then best, score = o.item, o.rate end
+    end
+    return best, rich
+end
+local function buy(item)
+    doing = "Buying " .. item.name
+    local _, _, root = parts()
+    local from, collapse = root.Position, collapsed
+    if item.island then
+        for _, m in ipairs(MINES) do
+            if m.name == item.island.Name then goTo(m.sell) task.wait(0.4) end
+        end
+    end
+    Events.Checkout:FireServer(item.name)
+    if waitFor(3, function() return me.owned[item.name] end) then
+        UI:log("Bought " .. item.name .. " for " .. short(item.price), "success")
+    elseif UI:isAlive() then
+        failed[item.name] = os.clock() + 300
+        UI:log(item.name .. " could not be bought, trying again in 5 minutes", "warning")
+    end
+    if item.island and not home then comeBack(from, collapse) end
+end
+local function useBest() -- something better that you own already
+    local current, pet = TOOLS[me.shovel], petPower()
+    local best, rate = nil, current and speedOf(current, pet) or 0
+    for name, t in pairs(TOOLS) do
+        if me.owned[name] and speedOf(t, pet) > rate * 1.001 then best, rate = name, speedOf(t, pet) end
+    end
+    if best and (failed["use " .. best] or 0) < os.clock() then
+        failed["use " .. best] = os.clock() + 30
+        Events.EquipShovel:FireServer(best)
+        waitFor(2, function() return me.shovel == best end)
+    end
+end
+
+local function rebirth()
+    local before, cost = me.rebirths, rebirthCost()
+    if me.coins < cost or (failed.rebirth or 0) > os.clock() then return false end
+    doing = "Rebirth"
+    Events.Rebirth:FireServer()
+    if waitFor(4, function() return me.rebirths > before end) then
+        rebirthsDone += 1
+        UI:log("Rebirth " .. me.rebirths .. ": sand and chests are worth " .. (1 + 0.5 * me.rebirths) .. "x", "success")
+        return true
+    end
+    failed.rebirth = os.clock() + 15
+    return false
+end
+
+-- Digging
+local nextHit = 0
+local function hit(tool, b)
+    local speed = pause(config(tool, "AttackLength") or 1)
+    local t = os.clock()
+    nextHit = (t - nextHit < speed and nextHit or t) + speed
+    local s = sent[b]
+    local health = b:FindFirstChild("Health")
+    if not s then s = { count = 0, seen = health.Value } sent[b] = s end
+    s.count, s.time, s.base = s.count + 1, t, (config(tool, "BlockDamage") or 1) + petPower()
+    s.total, s.since = (s.total or 0) + 1, s.since or { t, health.Value }
+    tool.RemoteClick:FireServer(b)
+end
+local ignore = setmetatable({}, { __mode = "k" }) -- chests that don't take hits
+local function chestTime(b) -- seconds to open it, nil to leave it alone
+    if (ignore[b] or 0) > os.clock() then return nil end
+    local rest, h = left(b)
+    local s = sent[b]
+    if s and s.since and os.clock() - s.since[1] > 4 then -- four seconds of hits
+        if s.since[2] == h and s.total >= 3 then ignore[b] = os.clock() + 60 return nil end
+        s.since, s.total = nil, 0
+    end
+    local tool = TOOLS[me.shovel]
+    local sec = math.ceil(math.max(rest, 0) / power) * pause(tool and tool.speed or 1)
+    local limit = longest
+    if on.rebirth and not on.autoChest then limit = math.min(limit, 3) end
+    return sec <= limit and sec or nil, rest
+end
+
+local lastLook = 0
+local function lowest(mine, oneHit) -- the deepest block of a mine that is worth digging
+    if os.clock() - lastLook < 0.6 then return nil end -- looks at every block, so not too often
+    lastLook = os.clock()
+    local best, any
+    for _, b in ipairs(Sand:GetChildren()) do
+        local p = b.Position
+        if (not best or p.Y < best.Position.Y) and math.abs(p.X - mine.start.X) <= 28 and math.abs(p.Z - mine.start.Z) <= 28 and diggable(b)
+            and not chests[b] then
+            if not oneHit or b.Health.Value <= power then best = b end
+            if not any or p.Y > any.Position.Y then any = b end
+        end
+    end
+    return best or any
+end
+local function digMine()
+    if chosenMine ~= AUTO then
+        for _, m in ipairs(MINES) do if m.name == chosenMine and unlocked(m) then return m end end
+    end
+    local best
+    for _, m in ipairs(MINES) do if unlocked(m) then best = m end end -- sorted: the strongest sand comes last
+    return best
+end
+
+local shaft, emptySince, digPlace = nil, nil, nil
+local function startAt(mine, b)
+    shaft = { x = b.Position.X, z = b.Position.Z, y = b.Position.Y, mine = mine, collapse = collapsed, pos = b.Position + SIDES[1] }
+    emptySince = nil
+    goTo(b.Position + SIDES[1])
+end
+local function digSand()
+    local mine = digMine()
+    if not mine then return end
+    if shaft and shaft.mine == mine and shaft.collapse == collapsed and spot and mineAt(spot) ~= mine then
+        return goTo(shaft.pos) -- back from the sell hut
+    end
+    if not shaft or shaft.mine ~= mine or shaft.collapse ~= collapsed or not spot then
+        shaft = nil
+        local b = lowest(mine)
+        if b then startAt(mine, b) end
+        return
+    end
+    doing = "Digging in " .. mine.name
+    local best, score, top
+    for _, b in ipairs(near()) do
+        local rest = left(b)
+        if rest > 0 then
+            local p, isChest = b.Position, chests[b]
+            local column = math.abs(p.X - shaft.x) < 1 and math.abs(p.Z - shaft.z) < 1 and p.Y <= shaft.y + 1
+            local s = math.min(rest, power) / power
+            if isChest then
+                local sec = chestTime(b)
+                -- the hit that opens a chest gives no sand, but a quick one in the way down is worth it
+                s = sec and (on.chestsFirst and 5 - sec * 0.01 or column and (on.deeper and sec <= 3 and 1.45 or 0.3)) or nil
+                if column and not sec then shaft = nil return end -- too strong to dig through: another way down
+            end
+            if s then
+                if column then
+                    if not top or p.Y > top then top = p.Y end
+                    if on.deeper and b.Health.Value < 4 * power then s += 0.5 end
+                end
+                s -= (p - spot).Magnitude * 0.0001
+                if not score or s > score then best, score = b, s end
+            end
+        end
+    end
+    if top then
+        emptySince = nil
+        shaft.y = top
+        if on.deeper then
+            shaft.pos = Vector3.new(shaft.x, top + 6, shaft.z)
+            goTo(shaft.pos)
+        end
+    else
+        emptySince = emptySince or os.clock()
+        if os.clock() - emptySince > 1.2 and (on.deeper or not best) then shaft = nil end
+    end
+    return best
+end
+
+local lastTry = {}
+local function nextChest()
+    local best, score
+    local limit = os.clock()
+    for b in pairs(chests) do
+        if diggable(b) and mineAt(b.Position) and unlocked(mineAt(b.Position)) then
+            local sec, rest = chestTime(b)
+            if sec and rest > 0 then
+                local travel = spot and (b.Position - spot).Magnitude <= REACH and 0 or 0.5
+                local s = ((value(b, "RubyReward") or 0) + 1) / (sec + travel + 0.05)
+                if lastTry[1] == b and limit - lastTry[2] < 5 then s *= 3 end -- finish what it started
+                if not score or s > score then best, score = b, s end
+            end
+        end
+    end
+    return best
+end
+local function uncover() -- every broken block shows the ones around it: weak sand, straight down, shows the most
+    doing = "Looking for chests"
+    local mine
+    for _, m in ipairs(MINES) do if unlocked(m) then mine = m break end end
+    if not mine then return end
+    if not spot or mineAt(spot) ~= mine or digPlace ~= mine then
+        local b = lowest(mine, true)
+        if b then digPlace = mine goTo(openCell(b)) end
+        return
+    end
+    local best, score
+    for _, b in ipairs(near()) do
+        local rest = left(b)
+        if rest > 0 and not chests[b] then
+            local new = 0
+            for _, name in ipairs(neighbors(b)) do if not known[name] then new += 1 end end
+            local s = (new + (math.min(layer(b.Position.Y), 2600) - layer(spot.Y)) * 0.3) - math.ceil(rest / power) * 3
+            if not score or s > score then best, score = b, s end
+        end
+    end
+    if best then
+        emptySince = nil
+        if (best.Position - spot).Magnitude > 30 then goTo(openCell(best)) end
+    else
+        emptySince = emptySince or os.clock()
+        if os.clock() - emptySince > 1.2 then digPlace, emptySince = nil, nil end
+    end
+    return best
+end
+local function huntChests()
+    local b = nextChest()
+    if b then
+        lastTry = { b, os.clock() }
+        doing = "Opening a " .. (value(b, "Mat") or "chest")
+        if not spot or (b.Position - spot).Magnitude > REACH then goTo(openCell(b)) end
+        return b
+    end
+    if on.findMore then return uncover() end
+    doing = "Waiting for chests"
+    if not spot then local hut = bestHut() if hut then goTo(hut.sell) end end
+end
+
+-- One step at a time: money first, then the next hit
+local function letGo() -- back to where you were before the farm took over
+    if not home then return end
+    local back = home
+    if back.Y < 0 and homeCollapse ~= collapsed then -- that hole is full of sand again
+        local m = mineAt(back) or MINES[1]
+        back = m and m.sell or back
+    end
+    home, shaft, digPlace, spot = nil, nil, nil, nil
+    local char, _, root = parts()
+    if char then
+        root.CFrame = CFrame.new(back.X, back.Y, back.Z)
+        root.AssemblyLinearVelocity = Vector3.zero
+    end
+end
+local lastShop, warned = 0, false
+local function step()
+    local _, _, root = parts()
+    if not (ready and me and root) then return end
+    if busy() and not home then home, homeCollapse = root.Position, collapsed end
+    if not busy() then
+        if home then letGo() end
+        doing = (on.sell or on.rebirth or on.shovels or on.pets) and "Waiting for you to dig" or "Off"
+    end
+
+    if me.sand > 0 and not carrying then carrying, lastSell = true, os.clock() end
+    if on.rebirth and rebirth() then return end
+    local canSell = on.sell and me.sand > 0 and os.clock() >= soldOut
+    if (on.shovels or on.pets) and os.clock() - lastShop > 0.5 then
+        lastShop = os.clock()
+        if on.shovels then useBest() end
+        local item, rich = plan()
+        if item and me.coins >= item.price then return buy(item) end
+        if item and canSell and rich >= item.price then return sell() end
+    end
+    if canSell then
+        if me.sand >= storage() * 0.98 or os.clock() - lastSell >= sellEvery
+            or (on.rebirth and me.coins + me.sand * sandPrice() >= rebirthCost()) then return sell() end
+    end
+    if not busy() then return end
+
+    local tool = held()
+    if not tool then return task.wait(0.15) end
+    if config(tool, "ToolType") == "Bomb" then
+        if not warned then
+            warned = true
+            UI:notify("Hold a shovel", "The farm can't use bombs. Pick a shovel in the shop, or turn on Auto Buy Shovels.", "warning", 8)
+        end
+        doing = "Needs a shovel"
+        return
+    end
+    warned = false
+    power = (config(tool, "BlockDamage") or 1) + petPower() + bonus
+    if os.clock() < nextHit or os.clock() < settle then return end
+    local b
+    if on.autoChest then b = huntChests() else b = digSand() end
+    if b and spot and os.clock() >= settle and (b.Position - spot).Magnitude <= REACH + 1 then hit(tool, b) end
+end
+local problem
+UI:loop(0.03, function()
+    local ok, err = pcall(step)
+    if not ok and problem ~= tostring(err) then
+        problem = tostring(err)
+        UI:log("The farm had a problem: " .. problem, "danger")
+    end
+end)
+UI:onUnload(function()
+    for flag in pairs(on) do on[flag] = false end
+    letGo()
+    spot = nil
+end)
+
+-- === NUMBERS ON SCREEN ===
+local history = {}
+local function perMinute(i)
+    local a, b = history[1], history[#history]
+    if not a or b[1] - a[1] < 15 then return nil end
+    return (b[i] - a[i]) / (b[1] - a[1]) * 60
+end
+UI:loop(1, function()
+    if not me then return end
+    table.insert(history, { os.clock(), earned, gems })
+    while os.clock() - history[1][1] > 180 do table.remove(history, 1) end
+    local income, rubies = perMinute(2), perMinute(3)
+    local wait = workspace:FindFirstChild("Settings") and value(workspace.Settings, "TimeUntilCollapse")
+    numbers.setMany({
+        doing = doing, coins = short(me.coins), sand = short(me.sand), income = income and short(income) or "...",
+        rubies = rubies and short(rubies) or "...", collapse = wait and clock(wait) or "-",
+    })
+    counts.setMany({ rebirths = tostring(me.rebirths), worth = ("%.1fx"):format(1 + 0.5 * me.rebirths), done = tostring(rebirthsDone) })
+    gear.setMany({ shovel = tostring(me.shovel), pet = me.pet ~= "" and tostring(me.pet) or "None", power = power > 1 and short(power) or "-" })
+    local need, rich = rebirthCost(), me.coins + me.sand * sandPrice()
+    bar.set(math.clamp(rich / need * 100, 0, 100), short(need) .. " coins" .. (rich >= need and ", ready" or ""))
+end)
+
+-- === CRATES ===
+local CRATES = { -- where the server's list has the number you own
+    { "Tier4", 19 }, { "Tier5", 20 }, { "Tier6", 21 }, { "Tier4Hat", 25 }, { "Tier5Hat", 26 }, { "Tier6Hat", 27 },
+    { "Tier1", 16 }, { "Tier2", 17 }, { "Tier3", 18 }, { "Tier1Hat", 22 }, { "Tier2Hat", 23 }, { "Tier3Hat", 24 },
+}
+local crateFolder = ReplicatedStorage:FindFirstChild("Crates")
+local forRubies, crateNames = {}, {}
+for _, c in ipairs(CRATES) do
+    c.obj = crateFolder and crateFolder:FindFirstChild(c[1])
+    c.rubies = c.obj and value(c.obj, "RubyCost")
+    c.title = c.obj and value(c.obj, "CaseName") or c[1]
+    if c.rubies then
+        table.insert(forRubies, c)
+        table.insert(crateNames, c.title .. " (" .. c.rubies .. ")")
+    end
+end
+local crates = tabCrates:addGroup("Crates for Rubies", true)
+local pick, keep = 1, 5000
+toggle(crates, "Buy and Open", "Spends rubies only, never Robux.", "buyCrates")
+if #crateNames > 0 then
+    crates:addDropdown("Which Crate", "The number is the price in rubies.", crateNames, 1, function(_, i) pick = i or pick end, "crate")
+end
+crates:addNumberBox("Keep Rubies", "Stops buying before you have fewer than this.", 0, 100000000, keep, function(v) keep = v end, { step = 100, flag = "keepRubies" })
+toggle(crates, "Open the Ones I Have", "Opens every crate you already own, one by one.", "openCrates")
+local crateInfo = crates:addStatGrid({
+    { id = "rubies", label = "Rubies", value = "-" }, { id = "own", label = "Unopened crates", value = "-" }, { id = "opened", label = "Opened now", value = "0" },
+}, 3)
+local opened, lastPrize = 0, nil
+if ready and Events:FindFirstChild("ReceiveOpenCrate") then
+    UI:track(Events.ReceiveOpenCrate.OnClientEvent:Connect(function(crate, prize)
+        if not (on.buyCrates or on.openCrates) then return end
+        opened += 1
+        lastPrize = tostring(prize)
+        UI:log("Crate: " .. lastPrize, "success")
+    end))
+end
+local crateRest = 0
+UI:loop(0.5, function()
+    if not me then return end
+    local own = 0
+    for _, c in ipairs(CRATES) do own += tonumber(me.raw[c[2]]) or 0 end
+    crateInfo.setMany({ rubies = short(me.rubies), own = tostring(own), opened = tostring(opened) })
+    if os.clock() < crateRest or not (on.buyCrates or on.openCrates) then return end
+    local open
+    local wanted = on.buyCrates and forRubies[pick]
+    if wanted and (tonumber(me.raw[wanted[2]]) or 0) > 0 then open = wanted end
+    if not open and wanted and me.rubies - wanted.rubies >= keep then
+        local before = tonumber(me.raw[wanted[2]]) or 0
+        Events.BuyCrate:FireServer(wanted.obj, LocalPlayer.Name, 1)
+        if not waitFor(3, function() return (tonumber(me.raw[wanted[2]]) or 0) > before end) then crateRest = os.clock() + 20 end
+        return
+    end
+    if not open and on.openCrates then
+        for _, c in ipairs(CRATES) do
+            if c.obj and (tonumber(me.raw[c[2]]) or 0) > 0 then open = c break end
+        end
+    end
+    if not open then return end
+    local before = tonumber(me.raw[open[2]])
+    Events.SendOpenCrate:FireServer(open.obj)
+    if not waitFor(3, function() return (tonumber(me.raw[open[2]]) or 0) < before end) then crateRest = os.clock() + 10 end
+end)
+
+-- === SEE CHESTS ===
+local seeing = tabChests:addGroup("Chests Through Sand", true)
+local tags, holder = {}, nil
+local function clearTags()
+    for b, t in pairs(tags) do t.board:Destroy() tags[b] = nil end
+end
+toggle(seeing, "Show Chests", "Name, rubies and distance of every chest that is uncovered.", "seeChests", false, function(v) if not v then clearTags() end end)
+local leastRubies, seeRange = 0, 1500
+seeing:addSlider("From This Many Rubies", "Raise it to see only the valuable ones.", 0, 1000, leastRubies, function(v) leastRubies = v end, { step = 10, flag = "leastRubies" })
+seeing:addSlider("Range", "Hides chests farther away.", 100, 5000, seeRange, function(v) seeRange = v end, { step = 100, suffix = " studs", flag = "seeRange" })
+local seen = seeing:addStatGrid({ { id = "all", label = "Uncovered chests", value = "-" }, { id = "rubies", label = "Their rubies", value = "-" } }, 2)
+local function tag(b)
+    if not holder then
+        holder = Instance.new("Folder")
+        holder.Name, holder.Parent = "TreasureHuntChests", UI.ScreenGui
+    end
+    local board = Instance.new("BillboardGui")
+    board.AlwaysOnTop, board.Size, board.Adornee = true, UDim2.fromOffset(180, 32), b
+    local text = Instance.new("TextLabel")
+    text.BackgroundTransparency, text.Size, text.Font, text.TextSize = 1, UDim2.fromScale(1, 1), Enum.Font.GothamMedium, 12
+    text.TextStrokeTransparency = 0.4
+    text.Parent, board.Parent = board, holder
+    tags[b] = { board = board, text = text }
+    return tags[b]
+end
+UI:loop(0.4, function()
+    local _, _, root = parts()
+    local list, all, total = {}, 0, 0
+    for b in pairs(chests) do
+        if b.Parent == Sand then
+            local rubies = value(b, "RubyReward") or 0
+            all += 1
+            total += rubies
+            local away = root and (b.Position - root.Position).Magnitude or math.huge
+            if on.seeChests and rubies >= leastRubies and away <= seeRange then table.insert(list, { b, away, rubies }) end
+        end
+    end
+    seen.setMany({ all = tostring(all), rubies = short(total) })
+    if not on.seeChests then return end
+    table.sort(list, function(x, y) return x[2] < y[2] end)
+    local keepTags = {}
+    for i = 1, math.min(#list, 60) do
+        local b, away, rubies = list[i][1], list[i][2], list[i][3]
+        local t = tags[b] or tag(b)
+        keepTags[b] = true
+        t.text.Text = ("%s\n%d rubies · %d studs"):format(value(b, "Mat") or "Chest", rubies, away)
+        t.text.TextColor3 = rubies >= 300 and Color3.fromRGB(255, 120, 200) or rubies >= 80 and Color3.fromRGB(255, 205, 90) or Color3.fromRGB(215, 220, 230)
+    end
+    for b, t in pairs(tags) do
+        if not keepTags[b] then t.board:Destroy() tags[b] = nil end
+    end
+end)
+UI:onUnload(clearTags)
+
+-- === MOVEMENT ===
+local trips = tabMove:addGroup("Teleport", true)
+local place = MINES[1] and MINES[1].name
+local mineNames = {}
+for i, m in ipairs(MINES) do mineNames[i] = m.name end
+if #mineNames > 0 then
+    trips:addDropdown("Mine", "Where the buttons below take you.", mineNames, 1, function(v) place = v end, "tripMine")
+end
+local function trip(pos)
+    local _, _, root = parts()
+    if not root then return UI:notify("Can't go there", "Your character has not loaded yet.", "warning") end
+    if busy() then return UI:notify("The farm is moving you", "Turn off Auto Dig and Auto Chest first.", "warning") end
+    root.CFrame = CFrame.new(pos.X, pos.Y, pos.Z)
+    root.AssemblyLinearVelocity = Vector3.zero
+end
+local function tripMine()
+    for _, m in ipairs(MINES) do
+        if m.name == place then
+            if unlocked(m) then return m end
+            UI:notify("Not unlocked yet", "You don't have the " .. m.name .. " mine yet.", "warning")
+        end
+    end
+end
+local lastDig
+UI:loop(0.5, function() -- remembers the last place under the ground
+    local _, _, root = parts()
+    if root and root.Position.Y < -8 then lastDig = { pos = root.Position, collapse = collapsed } end
+end)
+trips:addButtonRow("Go To", "Sell hut, shop, or the bottom of that mine.", {
+    { text = "Sell", style = "accent", callback = function() local m = tripMine() if m then trip(m.sell) end end },
+    { text = "Shop", callback = function() local m = tripMine() if m and m.shop then trip(m.shop.Position + Vector3.new(0, 4, 0)) end end },
+    { text = "Bottom", callback = function()
+        local m = tripMine()
+        if not m then return end
+        lastLook = 0
+        local b = lowest(m)
+        if b then trip(openCell(b)) end
+    end },
+})
+trips:addButton("Last Digging Spot", "Back to where you were last under the ground.", "Go", function()
+    if not lastDig or lastDig.collapse ~= collapsed then return UI:notify("No spot yet", "Dig somewhere first. A collapse clears it.", "info") end
+    trip(lastDig.pos)
+end)
+
+local walk = tabMove:addGroup("Walk Speed", true)
+local speedOn, speed, gameSpeed, speedHum = false, 60, nil, nil
+local function normalSpeed()
+    local _, hum = parts()
+    if hum and hum == speedHum and gameSpeed and hum.WalkSpeed == speed then hum.WalkSpeed = gameSpeed end
+    gameSpeed, speedHum = nil, nil
+end
+walk:addToggle("Walk Speed", "Keeps your speed at the number below.", false, function(v)
+    if not v then normalSpeed() end
+    speedOn = v
+end, "speedOn")
+walk:addSlider("Speed", "Normal is 16, or 32 with the Sprint pass.", 16, 200, speed, function(v)
+    if speedHum and speedHum.WalkSpeed == speed then speedHum.WalkSpeed = v end
+    speed = v
+end, { flag = "speed", typeMax = 300 })
+UI:track(RunService.Heartbeat:Connect(function()
+    if not speedOn then return end
+    local _, hum = parts()
+    if not hum or hum.WalkSpeed == 0 then return end
+    if hum ~= speedHum then speedHum, gameSpeed = hum, nil end
+    if hum.WalkSpeed ~= speed then gameSpeed, hum.WalkSpeed = hum.WalkSpeed, speed end
+end))
+UI:onUnload(function()
+    if speedOn then normalSpeed() end
+    speedOn = false
+end)
+
+local air = tabMove:addGroup("Fly", true)
+local flyOn, flySpeed, flying = false, 60, nil
+local function stopFlying()
+    if not flying then return end
+    local f = flying
+    flying = nil
+    for _, obj in ipairs(f.made) do obj:Destroy() end
+    pcall(function() f.hum.PlatformStand = false end)
+end
+local function startFlying(hum, root)
+    local at = Instance.new("Attachment")
+    local push = Instance.new("LinearVelocity")
+    push.Attachment0, push.MaxForce, push.VectorVelocity = at, math.huge, Vector3.zero
+    local turn = Instance.new("AlignOrientation")
+    turn.Mode, turn.Attachment0, turn.RigidityEnabled = Enum.OrientationAlignmentMode.OneAttachment, at, true
+    at.Parent, push.Parent, turn.Parent = root, root, root
+    flying = { hum = hum, root = root, push = push, turn = turn, made = { push, turn, at } }
+end
+local function down(key) return UserInputService:IsKeyDown(Enum.KeyCode[key]) end
+local function flyDirection(facing, hum)
+    local ahead, side, up = 0, 0, 0
+    if not UserInputService:GetFocusedTextBox() then
+        ahead = (down("W") and 1 or 0) - (down("S") and 1 or 0)
+        side = (down("D") and 1 or 0) - (down("A") and 1 or 0)
+        up = ((down("Space") or down("E")) and 1 or 0) - ((down("LeftControl") or down("Q")) and 1 or 0)
+    end
+    local look, right = facing.LookVector, facing.RightVector
+    if ahead == 0 and side == 0 and hum.MoveDirection.Magnitude > 0.05 then -- thumbstick on a phone or controller
+        local flat = Vector3.new(look.X, 0, look.Z)
+        if flat.Magnitude > 0.01 then ahead = hum.MoveDirection:Dot(flat.Unit) end
+        side = hum.MoveDirection:Dot(right)
+    end
+    local dir = look * ahead + right * side + Vector3.yAxis * up
+    return dir.Magnitude > 1 and dir.Unit or dir
+end
+air:addToggle("Fly", "WASD to steer, Space or E up, Ctrl or Q down. Waits while the farm runs.", false, function(v)
+    flyOn = v
+    if not v then stopFlying() end
+end, "fly")
+air:addSlider("Fly Speed", "Studs per second.", 10, 400, flySpeed, function(v) flySpeed = v end, { flag = "flySpeed" })
+UI:track(RunService.RenderStepped:Connect(function()
+    if not flyOn or spot then return stopFlying() end
+    local _, hum, root = parts()
+    local cam = workspace.CurrentCamera
+    if not (hum and cam) then return stopFlying() end
+    if flying and (flying.root ~= root or not flying.push.Parent) then stopFlying() end
+    if not flying then startFlying(hum, root) end
+    hum.PlatformStand = true
+    flying.push.VectorVelocity = flyDirection(cam.CFrame, hum) * flySpeed
+    flying.turn.CFrame = cam.CFrame.Rotation
+end))
+UI:onUnload(function()
+    flyOn = false
+    stopFlying()
+end)
+
+-- === TOOLS ===
+local tools = tabTools:addGroup("Tools", true)
+local reload = false
+toggle(tools, "Anti-AFK", "Roblox disconnects you after 20 minutes without a key press. This stops that.", "antiAfk", true)
+UI:track(LocalPlayer.Idled:Connect(function()
+    if not on.antiAfk then return end
+    local vu = game:GetService("VirtualUser")
+    vu:CaptureController()
+    vu:ClickButton2(Vector2.new())
+end))
+tools:addToggle("Start Again After a Hop", "Turn on if this hub is not in your executor's AutoExec folder.", false, function(v) reload = v end, "reload")
+local function travel(how, opts)
+    local ok, src = pcall(download, HOP_URL)
+    local fn = ok and loadstring(src)
+    if not fn then return UI:notify("Could not hop", "The hop helper did not download. Try again.", "danger") end
+    opts.autoExecUrl = reload and HUB_URL or nil
+    UI:notify("Leaving", how == "rejoin" and "Joining this server again..." or "Looking for a server...", "info")
+    local went, why = fn()[how](opts)
+    if not went then UI:notify("Could not hop", tostring(why), "danger") end
+end
+tools:addButtonRow("Join Another Server", "Quiet has the fewest players, so more sand and chests for you.", {
+    { text = "Quiet", style = "accent", callback = function() travel("hop", { sort = "smallest" }) end },
+    { text = "Random", callback = function() travel("hop", { sort = "random" }) end },
+})
+tools:addButton("Join This Server Again", "Fixes most stuck games.", "Rejoin", function() travel("rejoin", {}) end)
+tools:addButton("Default Hub", "Opens next to this one: auto-rejoin, staff alerts, FPS limit and more.", "Open", function()
+    if shared then
+        local went, why = shared.openDefault()
+        if not went then UI:notify("Could not open", "The default hub " .. why, "danger") end
+        return
+    end
+    local ok, src = pcall(function() return game:HttpGet(DEFAULT_HUB, true) end)
+    local fn = ok and loadstring(src, "=Universal Hub")
+    if not fn then return UI:notify("Could not open", "The default hub did not download. Try again.", "danger") end
+    fn()
+end)
+
+tabSettings:addSettingsPreset()
+UI:applyAutoLoad()
+return UI

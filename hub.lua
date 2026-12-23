@@ -23,6 +23,8 @@ local GAMES = {
         has = { "speedOn" } },
     [10768652372] = { name = "GloryBound", url = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/glorybound.lua",
         has = { "speedOn", "fly", "esp" } },
+    [540856839] = { name = "Treasure Hunt Simulator", url = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/treasurehunt.lua",
+        has = { "speedOn", "fly" } },
     [703124385] = { name = "Tower of Hell", url = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/tower_of_hell.lua",
         has = { "speedOn", "airJump", "fly", "noclip" } },
 }
