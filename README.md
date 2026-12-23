@@ -19,7 +19,7 @@ Keep the `true`: without it Roblox reuses the copy it downloaded earlier until y
 | File | Purpose |
 | --- | --- |
 | `hub.lua` | Picks and loads the right hub. The list of games is at the top |
-| `chicken_farm.lua` | Hub for Chicken Farm: collects eggs, sells them when the multiplier is high, buys, merges and upgrades, auto rebirth, lucky blocks, gems and free gifts |
+| `chicken_farm.lua` | Hub for Chicken Farm: collects eggs, sells them when the multiplier is high, buys, merges and upgrades, auto rebirth, auto obby, lucky blocks, gems and free gifts |
 | `fish_evolve.lua` | Hub for Fish Evolve: swim speed, field of view, best food markers, Auto Eat, hunting, fight info, danger radar, and evolution advice |
 | `roworld.lua` | Hub for RoWorld: an autopilot that picks a start, takes land, attacks, builds, sends boats, launches missiles and makes alliances, plus match numbers, warnings and joining the next match |
 | `call_of_mini_zombies_2.lua` | Hub for Call of Mini Zombies 2: gun mods, aim at zombies, auto shoot, safe spot, zombie ESP, speed and field of view |

@@ -12,7 +12,8 @@
 --   The server takes every request from anywhere on the map (tried 390 studs away), so nothing here moves you.
 --   All requests go through the game's own Network module, with the names its pads and buttons use.
 -- Left alone on purpose: "Admin Panel ..." and "Studio Test" (for the developers), and everything that costs Robux.
--- Not tried live: the obby reward (needs Rebirth 1), gem upgrades, the group gift and the Christmas shop.
+--   Obby: "Claim Obby" also works from your farm (tried live). 2x eggs for 5 minutes, counted when you collect an egg.
+-- Not tried live: rebirth, gem upgrades, the free gifts and the Christmas shop.
 
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local shared = env._UniversalHub -- set by hub.lua, which keeps a copy of every download for when GitHub is down
@@ -31,7 +32,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Chicken Farm",
     subtitle     = "Runs your farm for you",
-    version      = "v1.0",
+    version      = "v1.1",
     glyph        = "C",
     theme        = "obsidian",
     configFolder = "ChickenFarm",
@@ -146,7 +147,7 @@ end
 
 -- === FARM ===
 local start = tabFarm:addGroup("Start", true)
-local FARM = { "eggs", "deposit", "cash", "chickens", "merge", "tier", "process", "luckyBlocks", "playtime" }
+local FARM = { "eggs", "deposit", "cash", "chickens", "merge", "tier", "process", "luckyBlocks", "playtime", "obby" }
 local function all(on) for _, flag in ipairs(FARM) do UI:setFlag(flag, on) end end
 start:addButtonRow("Whole Farm", "Collects, sells and grows your farm. Rebirth and gems stay as they are.", {
     { text = "All On", style = "accent", callback = function()
@@ -199,6 +200,23 @@ farm:addSlider("Deposit From", "Higher pays more per egg, but you wait longer.",
 farm:addSlider("Longest Wait", "After this, 1x is good enough. After twice this, anything is.", 30, 600, longest, function(v) longest = v end,
     { step = 10, suffix = " s", flag = "longest" })
 toggle(farm, "Collect Cash", "Empties the cash pad every 2 seconds.", "cash")
+
+-- The obby reward: 2x eggs for 5 minutes (longer with the gem upgrade), once every 15 minutes, from Rebirth 1
+local course = tabFarm:addGroup("Obby", true)
+toggle(course, "Auto Obby", "Claims 2x eggs for 5 minutes, every 15 minutes, without running the obby.", "obby")
+local obbyInfo = course:addStatGrid({ { id = "bonus", label = "Egg boost", value = "-" }, { id = "next", label = "Next claim", value = "-" } }, 2)
+local function obbyLocked() -- the rebirth it needs, if you don't have that yet
+    local obby = workspace:FindFirstChild("Obby")
+    local need = obby and obby:GetAttribute("RebirthRequired") or 1
+    return num("Rebirth") < need and need or nil
+end
+local function obbyWait()
+    return num("LastObbyClaim") + (Prices.OBBY_COOLDOWN or 900) + 1 - (world("SyncedTime") or os.time())
+end
+every(1, "Auto Obby", function()
+    if not on.obby or obbyLocked() or obbyWait() > 0 then return end
+    if ask("Claim Obby", 60) then UI:log("Obby reward claimed: 2x eggs", "success") end
+end)
 
 local lastDeposit, lastCash = os.clock(), 0
 local function multiplier()
@@ -425,7 +443,6 @@ toggle(free, "Daily Calendar", "Today's calendar gift and the timed ones next to
 toggle(free, "Index Rewards", "For every 5 kinds of chicken you have found.", "index")
 toggle(free, "Offline Eggs", "Claims what your farm laid while you were away. Leave off if you want to double it with an ad.", "offline")
 toggle(free, "Group Gift", "Cash every 10 minutes, if you are in the game's group.", "group")
-toggle(free, "Obby Reward", "Every 15 minutes, from Rebirth 1. New and untested.", "obby")
 
 local function blockFree() return num("EquippedLuckyBlock") == 0 and num("AwardedChicken") == 0 end
 local tries = setmetatable({}, { __mode = "k" })
@@ -520,13 +537,6 @@ every(5, "Rewards", function()
     if on.group and stat("InGroup") and stat("TutorialCompleted") and unix >= num("LastGroupClaim") + 601 then
         ask("Claim Group Reward", 60)
     end
-    if on.obby then
-        local obby = workspace:FindFirstChild("Obby")
-        if num("Rebirth") >= (obby and obby:GetAttribute("RebirthRequired") or 1)
-            and unix >= num("LastObbyClaim") + (Prices.OBBY_COOLDOWN or 900) + 1 then
-            if ask("Claim Obby", 300) then UI:log("Obby reward claimed", "success") end
-        end
-    end
 end)
 
 -- The event shop. Only there while the event runs.
@@ -583,6 +593,13 @@ UI:loop(0.5, function()
         cash = "$" .. short(cash), income = per > 0 and "$" .. short(per * 60) or "...",
         chickens = short(num("TotalChickens")), held = short(num("Eggs")), queue = short(num("EggsProcessing")),
         mult = maxed and "MAX" or ("%.2fx"):format(mult) .. (left and " (" .. tostring(left) .. "s)" or ""),
+    })
+    local boost = stat("EggBoost")
+    local running = type(boost) == "table" and (boost.TimeLeft or 0) > 0
+    local locked, wait = obbyLocked(), obbyWait()
+    obbyInfo.setMany({
+        bonus = running and ("%sx, %s left"):format(tostring(boost.Multiplier), clock(boost.TimeLeft)) or "None",
+        next = locked and "From Rebirth " .. locked or wait > 0 and "In " .. clock(wait) or "Ready",
     })
     local need = rebirthCost()
     if not need then return bar.set(100, "Highest rebirth") end
