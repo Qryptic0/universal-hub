@@ -19,6 +19,8 @@ local GAMES = {
         has = { "speedOn", "fly", "noclip", "esp" } },
     [5497606909] = { name = "Call of Mini Zombies 2", url = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/call_of_mini_zombies_2.lua",
         has = { "speedOn", "fovOn" } },
+    [10209534490] = { name = "Chicken Farm", url = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/chicken_farm.lua",
+        has = { "speedOn" } },
     [703124385] = { name = "Tower of Hell", url = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/tower_of_hell.lua",
         has = { "speedOn", "airJump", "fly", "noclip" } },
 }
