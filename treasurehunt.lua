@@ -35,7 +35,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Treasure Hunt",
     subtitle     = "Digs, sells and rebirths for you",
-    version      = "v1.3",
+    version      = "v1.4",
     glyph        = "T",
     theme        = "obsidian",
     configFolder = "TreasureHuntSimulator",
@@ -1083,23 +1083,37 @@ local CRATES = { -- where the server's list has the number you own
     { "Tier1", 16 }, { "Tier2", 17 }, { "Tier3", 18 }, { "Tier1Hat", 22 }, { "Tier2Hat", 23 }, { "Tier3Hat", 24 },
 }
 local crateFolder = ReplicatedStorage:FindFirstChild("Crates")
-local forRubies, crateNames = {}, {}
+local forSale, crateNames = {}, {}
 for _, c in ipairs(CRATES) do
     c.obj = crateFolder and crateFolder:FindFirstChild(c[1])
     c.rubies = c.obj and value(c.obj, "RubyCost")
     c.title = c.obj and value(c.obj, "CaseName") or c[1]
     if c.rubies then
-        table.insert(forRubies, c)
+        table.insert(forSale, c)
         table.insert(crateNames, c.title .. " (" .. c.rubies .. ")")
     end
 end
-local crates = tabCrates:addGroup("Crates for Rubies", true)
-local pick, keep = 1, 5000
-toggle(crates, "Buy and Open", "Spends rubies only, never Robux.", "buyCrates")
+local gifts, giftNames = table.clone(forSale), table.clone(crateNames)
+for _, c in ipairs(CRATES) do -- the ones for coins come after the ruby ones
+    c.coins = c.obj and value(c.obj, "CoinsCost")
+    if c.coins then
+        local label = c.title .. " (" .. short(c.coins):gsub("%.00", "") .. " coins)"
+        table.insert(gifts, c)
+        table.insert(giftNames, label)
+        if c[1] == "Tier3" or c[1] == "Tier3Hat" then
+            table.insert(forSale, c)
+            table.insert(crateNames, label)
+        end
+    end
+end
+local crates = tabCrates:addGroup("Buy Crates", true)
+local pick, keep, keepCoins = 1, 5000, 0
+toggle(crates, "Buy and Open", "Spends rubies or coins, never Robux.", "buyCrates")
 if #crateNames > 0 then
-    crates:addDropdown("Which Crate", "The number is the price in rubies.", crateNames, 1, function(_, i) pick = i or pick end, "crate")
+    crates:addDropdown("Which Crate", "The price is in rubies, unless it says coins.", crateNames, 1, function(_, i) pick = i or pick end, "crate")
 end
 crates:addNumberBox("Keep Rubies", "Stops buying before you have fewer than this.", 0, 100000000, keep, function(v) keep = v end, { step = 100, flag = "keepRubies" })
+crates:addNumberBox("Keep Coins", "The same for crates that cost coins.", 0, 1e15, keepCoins, function(v) keepCoins = v end, { step = 1000000, flag = "keepCoins" })
 toggle(crates, "Open the Ones I Have", "Opens every crate you already own, one by one.", "openCrates")
 local crateInfo = crates:addStatGrid({
     { id = "rubies", label = "Rubies", value = "-" }, { id = "own", label = "Unopened crates", value = "-" }, { id = "opened", label = "Opened now", value = "0" },
@@ -1121,9 +1135,10 @@ UI:loop(0.5, function()
     crateInfo.setMany({ rubies = short(me.rubies), own = tostring(own), opened = tostring(opened) })
     if os.clock() < crateRest or not (on.buyCrates or on.openCrates) then return end
     local open
-    local wanted = on.buyCrates and forRubies[pick]
+    local wanted = on.buyCrates and forSale[pick]
     if wanted and (tonumber(me.raw[wanted[2]]) or 0) > 0 then open = wanted end
-    if not open and wanted and me.rubies - wanted.rubies >= keep then
+    local pays = wanted and (wanted.rubies and me.rubies - wanted.rubies >= keep or wanted.coins and me.coins - wanted.coins >= keepCoins)
+    if not open and pays then
         local before = tonumber(me.raw[wanted[2]]) or 0
         Events.BuyCrate:FireServer(wanted.obj, LocalPlayer.Name, 1)
         if not waitFor(3, function() return (tonumber(me.raw[wanted[2]]) or 0) > before end) then crateRest = os.clock() + 20 end
@@ -1138,6 +1153,41 @@ UI:loop(0.5, function()
     local before = tonumber(me.raw[open[2]])
     Events.SendOpenCrate:FireServer(open.obj)
     if not waitFor(3, function() return (tonumber(me.raw[open[2]]) or 0) < before end) then crateRest = os.clock() + 10 end
+end)
+
+-- The game's own gift button: buys new crates and gives them to someone in this server
+local giving = tabCrates:addGroup("Send Crates", true)
+local giftPick, giftCount, sending = 1, 1, false
+local giftTo = giving:addPlayerDropdown("Send To", "Players in this server.", { excludeSelf = true })
+if #giftNames > 0 then
+    giving:addDropdown("Which Crate to Send", "Price for one. In rubies, unless it says coins.", giftNames, 1, function(_, i) giftPick = i or giftPick end, "giftCrate")
+end
+giving:addNumberBox("How Many", "The game allows 100 at a time.", 1, 100, giftCount, function(v) giftCount = math.floor(v) end, { step = 1, flag = "giftCount" })
+giving:addButton("Send", "Buys new ones for them. Crates you already own can only be traded. Asks first.", "Send", function()
+    local chosen = giftTo.get() -- read now: the list changes when players come and go
+    local crate, plr, count = gifts[giftPick], chosen and chosen.player, giftCount
+    if not (ready and me and crate) then return UI:notify("Can't send yet", "Your numbers have not loaded. Try again in a moment.", "warning") end
+    if not plr or not table.find(Players:GetPlayers(), plr) then return UI:notify("Pick a player", "There is nobody selected who is in this server.", "warning") end
+    local kind = crate.rubies and "rubies" or "coins"
+    local total = (crate.rubies or crate.coins) * count
+    if me[kind] < total then return UI:notify("Not enough " .. kind, ("That costs %s and you have %s."):format(short(total), short(me[kind])), "warning") end
+    local what = ("%dx %s"):format(count, crate.title)
+    UI:confirm("Send crates?", ("%s to %s (@%s) for %s %s. You can't get them back."):format(what, plr.DisplayName, plr.Name, short(total), kind), function()
+        if sending then return end
+        if not table.find(Players:GetPlayers(), plr) then return UI:notify("Not sent", plr.Name .. " left the server.", "warning") end
+        poll()
+        local before = me[kind]
+        if before < total then return UI:notify("Not sent", "You don't have enough " .. kind .. " any more.", "warning") end
+        sending = true
+        Events.BuyCrate:FireServer(crate.obj, plr.Name, count)
+        local paid = waitFor(4, function() return me[kind] < before end)
+        sending = false
+        if paid then
+            UI:notify("Sent", what .. " to " .. plr.Name .. ".", "success")
+        elseif UI:isAlive() then
+            UI:notify("Probably not sent", "Your " .. kind .. " did not go down. Check them before you try again.", "warning", 8)
+        end
+    end, { confirmText = "Send" })
 end)
 
 -- === SEE CHESTS ===
