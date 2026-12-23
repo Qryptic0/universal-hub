@@ -11,6 +11,8 @@
 --   Teams: PvpTeam, and PvpSide in Free For All. In the sparring pit: Sparring and SparRing.
 --   Bow: a tap is a quick shot. Holding draws it, full after about 0.65 s, for up to 2.4 times the damage and through two enemies.
 --   Boons: the offer comes as a match event ("boonOffer"), the answer is BoonPick with its id.
+--   Runs: the lobby and the arena are different places, so the hub starts again on every trip.
+--   MatchmakingController.join("ArenaPVE", "solo") starts a run, RetryQueueS1.retry() is the Retry button at the end.
 -- Everything is done through the game's own key handlers (push, attack, block, dash, blessing), so its own
 -- cooldowns and checks still count. Nothing changes your reach, damage or cooldowns: the server decides those.
 -- The server keeps count of how many of your parries are perfect, and looks at how you move in matches.
@@ -34,7 +36,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "GloryBound",
     subtitle     = "Training and combat",
-    version      = "v1.2",
+    version      = "v1.3",
     glyph        = "G",
     theme        = "obsidian",
     configFolder = "GloryBound",
@@ -79,6 +81,8 @@ local Blessing = module(controllers, "AbilityFx") or {}
 local Adrenaline = module(controllers, "InkAdrenaline") or {}
 local NewInput = module(controllers, "CombatV2Input") or {}
 local BoonMenu = module(controllers, "BoonController") or {}
+local Matchmaking = module(controllers, "MatchmakingController") or {}
+local RetryButton = module(controllers, "RetryQueueS1") or {}
 local gameShared = ReplicatedStorage:FindFirstChild("Shared")
 local Kits = module(gameShared, "Defs", "Kits") or {}
 local NewMoves = module(gameShared, "Defs", "CombatMoves") or {}
@@ -415,6 +419,11 @@ archer:addSlider("Keep Distance", "How far it tries to stay from its target.", 1
 toggle(archer, "Charged Shots", "Draws the bow fully when the target is far or two stand in a line. Quick shots up close.", "charge", true)
 toggle(archer, "Pick Boons", "Takes the best boon for a bow when the cards come up. You have 2 seconds to choose yourself.", "boons", true)
 toggle(archer, "Against Players Too", "Off: it waits in PvP. The game looks for players who are not really playing there, and others can report you.", "archerPvp")
+local runs = tabFight:addGroup("Keep Playing", true)
+local runInfo = runs:addStatGrid({ { id = "doing", label = "Doing", value = "Off" }, { id = "runs", label = "Runs ended", value = "0" }, { id = "best", label = "Best round", value = "-" }, { id = "last", label = "Last run", value = "-" } }, 2)
+local playAgain
+local againToggle = toggle(runs, "Keep Playing", "Starts a solo survival run from the lobby, fights with Auto Archer, and starts a new one when it ends. Stays on after a trip and the next time you join, until you turn it off.", "again", false, function(v) if playAgain then playAgain(v) end end)
+runs:addLabel("Never buys a revive. Leave your party first. Starts 10 seconds after you arrive, so you have time to turn it off.")
 local CLASS = { Gladiator = "Gladiator", Lancer = "Lancer", Archer = "Archer", Berserker = "Berserker", Arcanist = "Arcanist" }
 local targetGroup = tabFight:addGroup("Target", true)
 local targetInfo = targetGroup:addStatGrid({
@@ -1084,6 +1093,102 @@ tools:addButton("Default Hub", "Opens next to this one: auto-rejoin, staff alert
     if not fn then return UI:notify("Could not open", "The default hub did not download. Try again.", "danger") end
     fn()
 end)
+
+-- === KEEP PLAYING ===
+do
+    local HttpService = game:GetService("HttpService")
+    local FILE = "GloryBound/keep_playing.json" -- the hub starts again in every place, this is how it knows to go on
+    local KEEP = { "archer", "keepAway", "charge", "boons" }
+    local canSave = type(env.writefile) == "function" and type(env.readfile) == "function" and type(env.isfile) == "function"
+    if not canSave then againToggle.setEnabled(false) end
+    local tally, written = { runs = 0, best = 0, last = 0 }, nil
+    local function save()
+        if not canSave then return end
+        local data = { on = on.again == true, runs = tally.runs, best = tally.best, last = tally.last, flags = {} }
+        for _, flag in ipairs(KEEP) do data.flags[flag] = UI:getFlag(flag) end
+        local text = HttpService:JSONEncode(data)
+        if text == written then return end
+        written = text
+        pcall(function()
+            if not env.isfolder("GloryBound") then env.makefolder("GloryBound") end
+            env.writefile(FILE, text)
+        end)
+    end
+    local arrived, tries, triedAt, fought, overAt, warned = os.clock(), 0, -math.huge, false, nil, false
+    playAgain = function(v)
+        tries, warned = 0, false
+        if v and not on.archer then UI:setFlag("archer", true) end
+        save()
+        if not v and outside(Matchmaking.isQueued) == true then outside(Matchmaking.leave) end
+    end
+    local function status(text) runInfo.set("doing", text) end
+    local function inLobby()
+        fought, overAt = false, nil
+        if mine("Kit") ~= "Archer" then return status("You are not an Archer") end
+        if mine("Sparring") == true then return status("You are sparring") end
+        if (tonumber(mine("PartySize")) or 0) > 0 then return status("You are in a party") end
+        local wait = 10 - (os.clock() - arrived)
+        if wait > 0 or mine("DataLoaded") ~= true then return status("Starts in " .. math.max(1, math.ceil(wait)) .. " s") end
+        if outside(Matchmaking.isQueued) == true then return status("Going to the arena") end
+        if os.clock() - triedAt < (tries >= 5 and 60 or 15) then return status("Trying again soon") end
+        triedAt = os.clock()
+        tries += 1
+        status("Starting a run")
+        outside(Matchmaking.join, "ArenaPVE", "solo")
+        if tries == 5 and not warned then
+            warned = true
+            UI:notify("Could not start a run", "The game did not let you in five times. The hub keeps trying once a minute.", "warning")
+        end
+    end
+    local function inArena(gs)
+        if gs:GetAttribute("Mode") ~= "ArenaPVE" or gs:GetAttribute("SurvivalSolo") ~= true then return status("Not a solo run") end
+        local phase, me = gs:GetAttribute("Phase"), mine("CombatState")
+        local round = tonumber(gs:GetAttribute("Round")) or 0
+        if phase == "InMatch" and (me == "Alive" or me == "Downed") then
+            fought, overAt, tries, tally.now = true, nil, 0, math.max(tally.now or 0, round)
+            return status(me == "Downed" and "Knocked down" or "Round " .. round)
+        end
+        if not fought and phase ~= "Ending" and me ~= "Eliminated" then return status("Waiting for the run") end
+        if not overAt then overAt, triedAt = os.clock(), -math.huge end
+        if os.clock() - overAt < 6 then return status("The run is over") end -- lets the rewards come in
+        if tally.now then
+            tally.runs, tally.last, tally.best = tally.runs + 1, tally.now, math.max(tally.best, tally.now)
+            tally.now = nil
+            UI:log(("Run %d ended in round %d"):format(tally.runs, tally.last), "info")
+            save()
+        end
+        status("Starting a new run")
+        if os.clock() - triedAt < 25 then return end
+        triedAt = os.clock()
+        tries += 1
+        if tries > 2 or outside(RetryButton.retry) ~= true then outside(State.fire, "LeaveMatch", "continue") end -- back to the lobby, it starts from there
+    end
+    UI:loop(0.5, function()
+        runInfo.set("runs", tostring(tally.runs))
+        runInfo.set("best", tally.best > 0 and tostring(tally.best) or "-")
+        runInfo.set("last", tally.last > 0 and "Round " .. tally.last or "-")
+        if not on.again then status("Off") return end
+        safe("Keep Playing", function()
+            save()
+            if not on.archer then return status("Turn on Auto Archer") end
+            local gs = ReplicatedStorage:FindFirstChild("GameState")
+            if not gs then return end
+            if gs:GetAttribute("ServerMode") == "Arena" then inArena(gs) elseif mine("Zone") == "Lobby" then inLobby() else status("Waiting") end
+        end)
+    end)
+    task.defer(function() -- after the settings preset
+        local ok, data = pcall(function() return canSave and env.isfile(FILE) and HttpService:JSONDecode(env.readfile(FILE)) end)
+        if not ok or type(data) ~= "table" then return end
+        for _, key in ipairs({ "runs", "best", "last" }) do tally[key] = tonumber(data[key]) or 0 end
+        if data.on ~= true then return end
+        for _, flag in ipairs(KEEP) do
+            local v = type(data.flags) == "table" and data.flags[flag]
+            if v ~= nil and UI:getFlag(flag) ~= v then UI:setFlag(flag, v) end
+        end
+        UI:setFlag("again", true)
+        UI:notify("Keep Playing is on", "It goes on by itself. Turn it off on the Combat tab.", "info")
+    end)
+end
 
 UI:onUnload(function() for flag in pairs(on) do on[flag] = false end end)
 
