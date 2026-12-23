@@ -53,7 +53,7 @@ end
 local UI = CoolGUI.new({
     title        = "GloryBound",
     subtitle     = "Training and combat",
-    version      = "v1.5",
+    version      = "v1.6",
     glyph        = "G",
     theme        = "obsidian",
     configFolder = "GloryBound",
@@ -443,7 +443,10 @@ local runs = tabFight:addGroup("Keep Playing", true)
 local runInfo = runs:addStatGrid({ { id = "doing", label = "Doing", value = "Off" }, { id = "runs", label = "Runs ended", value = "0" }, { id = "best", label = "Best round", value = "-" }, { id = "last", label = "Last run", value = "-" } }, 2)
 local playAgain
 local againToggle = toggle(runs, "Keep Playing", "Starts a solo survival run from the lobby, fights with Auto Archer, and starts a new one when it ends. Stays on after a trip and the next time you join, until you turn it off.", "again", false, function(v) if playAgain then playAgain(v) end end)
+runs:addSlider("Stop After Runs", "0 never stops. It finishes the run it is in, then turns Keep Playing off.", 0, 20, 0, nil, { flag = "stopRuns", typeMax = 500 })
+runs:addSlider("Stop After Hours", "The same by time, counted from when you turned Keep Playing on.", 0, 24, 0, nil, { step = 0.5, suffix = " h", flag = "stopHours" })
 runs:addLabel("Never buys a revive. Leave your party first. Starts 10 seconds after you arrive, so you have time to turn it off.")
+local pastRuns = tabFight:addGroup("Run History", false):addLabel("No runs yet. Solo survival runs show up here when they end.")
 local CLASS = { Gladiator = "Gladiator", Lancer = "Lancer", Archer = "Archer", Berserker = "Berserker", Arcanist = "Arcanist" }
 local targetGroup = tabFight:addGroup("Target", true)
 local targetInfo = targetGroup:addStatGrid({
@@ -632,13 +635,15 @@ local function aimSpot(foe, root, shot) -- where the target will be when the arr
     pcall(function() ping = math.clamp(LocalPlayer:GetNetworkPing(), 0, 0.3) end)
     return spot + flat(foe.root.AssemblyLinearVelocity) * ((spot - root.Position).Magnitude / (shot or fight.shot) + 0.08 + ping)
 end
-local function onTarget(spot) -- arrows go where the middle of the screen points
+local function onTarget(spot, foe) -- arrows go where the middle of the screen points
     local cam = workspace.CurrentCamera
     if not cam then return false end
     local to = spot - cam.CFrame.Position
     if to.Magnitude < 1 then return true end
     local off = math.deg(math.acos(math.clamp(to.Unit:Dot(cam.CFrame.LookVector), -1, 1)))
-    return off <= math.clamp(math.deg(math.atan(1.8 / to.Magnitude)), 1.2, 10)
+    local size = foe and foe.root.Size
+    local wide = size and math.clamp(math.min(size.X, size.Y, size.Z) * 0.65, 1.8, 5) or 1.8 -- a boss is easier to hit than a wolf
+    return off <= math.clamp(math.deg(math.atan(wide / to.Magnitude)), 1.2, 10)
 end
 local function inLine(root, foe) -- another enemy right behind or in front of this one
     local way = flat(foe.root.Position - root.Position)
@@ -649,10 +654,17 @@ local function inLine(root, foe) -- another enemy right behind or in front of th
     end
     return false
 end
-local drawAt
+local function anyoneThere(root, skip) -- a full draw is worth more on whoever is in front of it than waiting for the target
+    for _, other in ipairs(fight.foes) do
+        if other.model ~= skip.model and other.kind == skip.kind and other.root.Parent and not shielded(other.owner, other.model)
+            and gap(root, other) <= fight.reach and onTarget(aimSpot(other, root, 210), other) and clearView(root.Position, other) then return true end
+    end
+    return false
+end
+local drawAt, fullAt
 local function draw() -- hold the bow
     if drawAt or type(Combat.whirlHold) ~= "function" then return end
-    drawAt = os.clock()
+    drawAt, fullAt = os.clock(), nil
     outside(Combat.whirlHold, true)
 end
 local function loose()
@@ -732,7 +744,9 @@ UI:track(RunService.Heartbeat:Connect(function()
             if drawAt then
                 local held = os.clock() - drawAt
                 local ready = (outside(Combat.chargeFraction) or 0) >= 0.999
-                if ready and onTarget(aimSpot(foe, root, 210)) and clearView(root.Position, foe) or held > 4 then loose() end
+                if ready and not fullAt then fullAt = os.clock() end
+                if ready and onTarget(aimSpot(foe, root, 210), foe) and clearView(root.Position, foe) or held > 4
+                    or fullAt and archerOn() and os.clock() - fullAt > 0.15 and anyoneThere(root, foe) then loose() end
                 return
             end
             if (wait.attack or 0) > 0 or os.clock() - (fight.hitAt or 0) < 0.08 then return end
@@ -741,7 +755,7 @@ UI:track(RunService.Heartbeat:Connect(function()
                 fight.hitAt = os.clock()
                 return draw()
             end
-            if far <= fight.reach and onTarget(aimSpot(foe, root)) then
+            if far <= fight.reach and onTarget(aimSpot(foe, root), foe) then
                 fight.hitAt = os.clock()
                 outside(Combat.attack)
             end
@@ -761,7 +775,7 @@ RunService:BindToRenderStep(AIM, Enum.RenderPriority.Camera.Value + 2, function(
     local cam = workspace.CurrentCamera
     if not (foe and root and foe.root.Parent and cam and cam.CameraType == Enum.CameraType.Custom) then return end
     local goal = aimSpot(foe, root, drawAt and 210 or nil)
-    local pace = archerOn() and math.max(aimSpeed, 14) or aimSpeed
+    local pace = archerOn() and math.max(aimSpeed, foe.kind == "player" and 14 or 30) or aimSpeed -- slower than this trails behind a running beast
     local look = cam.CFrame.LookVector
     local want = fight.ranged and goal - cam.CFrame.Position or goal - root.Position
     if flat(want).Magnitude < 1 then return end
@@ -1118,13 +1132,16 @@ end)
 do
     local HttpService = game:GetService("HttpService")
     local FILE = "GloryBound/keep_playing.json" -- the hub starts again in every place, this is how it knows to go on
-    local KEEP = { "archer", "keepAway", "charge", "boons" }
+    local KEEP = { "archer", "keepAway", "charge", "boons", "stopRuns", "stopHours" }
     local canSave = type(env.writefile) == "function" and type(env.readfile) == "function" and type(env.isfile) == "function"
     if not canSave then againToggle.setEnabled(false) end
-    local tally, written = { runs = 0, best = 0, last = 0 }, nil
+    local tally, written = { runs = 0, best = 0, last = 0, past = {} }, nil
+    local live, goneAt -- the run you are in, also in the file, so one that ends during a trip still counts
+    local since = { at = os.time(), runs = 0 } -- for the two limits
+    local restoring, loaded = false, false
     local function save()
-        if not canSave then return end
-        local data = { on = on.again == true, runs = tally.runs, best = tally.best, last = tally.last, flags = {} }
+        if not canSave or not loaded then return end -- never over a file that was not read yet
+        local data = { on = on.again == true, runs = tally.runs, best = tally.best, last = tally.last, past = tally.past, live = live, since = since, flags = {} }
         for _, flag in ipairs(KEEP) do data.flags[flag] = UI:getFlag(flag) end
         local text = HttpService:JSONEncode(data)
         if text == written then return end
@@ -1134,12 +1151,79 @@ do
             env.writefile(FILE, text)
         end)
     end
+    local CHESTS = { "Legendary", "Epic", "Rare", "Common" }
+    local function showPast()
+        local lines = {}
+        for _, run in ipairs(tally.past) do
+            local won, mins = {}, math.floor((tonumber(run.secs) or 0) / 60)
+            for _, kind in ipairs(CHESTS) do
+                local n = type(run.chests) == "table" and tonumber(run.chests[kind]) or 0
+                if n > 0 then table.insert(won, n .. " " .. kind:lower()) end
+            end
+            table.insert(lines, ("%s   Round %d   %s%s"):format(os.date("%d %b %H:%M", tonumber(run.at) or 0), tonumber(run.round) or 0,
+                mins >= 60 and ("%d h %d min"):format(mins // 60, mins % 60) or mins .. " min", #won > 0 and "\nChests: " .. table.concat(won, ", ") or ""))
+        end
+        if #lines > 0 then pastRuns.Text = table.concat(lines, "\n") end
+    end
+    local function chestsNow(run)
+        for _, kind in ipairs(CHESTS) do
+            local n = tonumber(mine("MatchChests" .. kind)) or 0
+            if n > (run.chests[kind] or 0) then run.chests[kind] = n end
+        end
+    end
+    local function finish()
+        local run = live
+        live, goneAt = nil, nil
+        run.at = os.time()
+        tally.last, tally.best = run.round, math.max(tally.best, run.round)
+        if tally.past[1] and tally.past[1].id == run.id then -- it went on after all
+            tally.past[1] = run
+        else
+            tally.runs, since.runs = tally.runs + 1, since.runs + 1
+            table.insert(tally.past, 1, run)
+            if #tally.past > 10 then table.remove(tally.past) end
+            UI:log(("Run %d ended in round %d"):format(tally.runs, run.round), "info")
+        end
+        showPast()
+        save()
+    end
+    local function follow(gs) -- keeps count of solo runs, also with Keep Playing off
+        local here = gs:GetAttribute("ServerMode") == "Arena"
+        local id, me = gs:GetAttribute("MatchId"), mine("CombatState")
+        id = type(id) == "string" and id or ""
+        local solo = here and id ~= "" and gs:GetAttribute("Mode") == "ArenaPVE" and gs:GetAttribute("SurvivalSolo") == true
+        if live and here and (id == live.id or id == "") then
+            live.round = math.max(live.round, id == live.id and tonumber(gs:GetAttribute("Round")) or 0, tonumber(gs:GetAttribute("LastRound")) or 0) -- LastRound is what the game itself says at the end
+            chestsNow(live)
+        end
+        if solo and gs:GetAttribute("Phase") == "InMatch" and (me == "Alive" or me == "Downed") then
+            goneAt = nil
+            if live and live.id ~= id then finish() end
+            if not live then live = { id = id, round = tonumber(gs:GetAttribute("Round")) or 0, secs = 0, chests = {} } end
+            local began = tonumber(gs:GetAttribute("MatchStart")) or 0
+            if began > 0 then live.secs = math.max(0, math.floor((workspace:GetServerTimeNow() - began) / 60) * 60) end -- whole minutes, so the file is not written all the time
+        elseif live then
+            goneAt = goneAt or os.clock()
+            if os.clock() - goneAt >= 4 and (here or mine("Zone") == "Lobby") and not (here and id == "" and gs:GetAttribute("Phase") == "Waiting" and (tonumber(gs:GetAttribute("LastRound")) or 0) == 0 and os.clock() - goneAt < 30) then finish() end
+        end
+    end
+    local function limitHit()
+        local most, hours = tonumber(UI:getFlag("stopRuns")) or 0, tonumber(UI:getFlag("stopHours")) or 0
+        return most > 0 and since.runs >= most and ("%d run%s done"):format(since.runs, since.runs == 1 and "" or "s")
+            or hours > 0 and os.time() - since.at >= hours * 3600 and ("%g hour%s are over"):format(hours, hours == 1 and "" or "s") or nil
+    end
     local arrived, tries, triedAt, fought, overAt, warned = os.clock(), 0, -math.huge, false, nil, false
     playAgain = function(v)
         tries, warned = 0, false
+        if v and not restoring then since = { at = os.time(), runs = 0 } end
         if v and not on.archer then UI:setFlag("archer", true) end
         save()
         if not v and outside(Matchmaking.isQueued) == true then outside(Matchmaking.leave) end
+    end
+    local function stopHere(why, inArena)
+        UI:setFlag("again", false)
+        UI:notify("Keep Playing stopped", why .. ". That is the limit you set.", "info")
+        if inArena then outside(State.fire, "LeaveMatch", "continue") end -- to the lobby, nothing starts there now
     end
     local function status(text) runInfo.set("doing", text) end
     local function inLobby()
@@ -1148,6 +1232,8 @@ do
         if mine("Sparring") == true then return status("You are sparring") end
         if (tonumber(mine("PartySize")) or 0) > 0 then return status("You are in a party") end
         local wait = 10 - (os.clock() - arrived)
+        local limit = limitHit()
+        if limit then return stopHere(limit, false) end
         if wait > 0 or mine("DataLoaded") ~= true then return status("Starts in " .. math.max(1, math.ceil(wait)) .. " s") end
         if outside(Matchmaking.isQueued) == true then return status("Going to the arena") end
         if os.clock() - triedAt < (tries >= 5 and 60 or 15) then return status("Trying again soon") end
@@ -1165,7 +1251,7 @@ do
         local phase, me = gs:GetAttribute("Phase"), mine("CombatState")
         local round = tonumber(gs:GetAttribute("Round")) or 0
         if solo and phase == "InMatch" and (me == "Alive" or me == "Downed") then
-            fought, overAt, tries, tally.now = true, nil, 0, math.max(tally.now or 0, round)
+            fought, overAt, tries = true, nil, 0
             return status(me == "Downed" and "Knocked down" or "Round " .. round)
         end
         -- The game wipes the mode a few seconds after the end, so from there on it counts that a run was seen,
@@ -1178,12 +1264,8 @@ do
         if solo and not fought and phase ~= "Ending" and me ~= "Eliminated" then return status("Waiting for the run") end
         if not overAt then overAt, triedAt = os.clock(), -math.huge end
         if os.clock() - overAt < 6 then return status("The run is over") end -- lets the rewards come in
-        if tally.now then
-            tally.runs, tally.last, tally.best = tally.runs + 1, tally.now, math.max(tally.best, tally.now)
-            tally.now = nil
-            UI:log(("Run %d ended in round %d"):format(tally.runs, tally.last), "info")
-            save()
-        end
+        local limit = limitHit()
+        if limit then return stopHere(limit, true) end
         status("Starting a new run")
         if os.clock() - triedAt < 25 then return end
         triedAt = os.clock()
@@ -1194,9 +1276,11 @@ do
         runInfo.set("runs", tostring(tally.runs))
         runInfo.set("best", tally.best > 0 and tostring(tally.best) or "-")
         runInfo.set("last", tally.last > 0 and "Round " .. tally.last or "-")
+        local state = ReplicatedStorage:FindFirstChild("GameState")
+        if state and loaded then safe("Run History", follow, state) end
+        save()
         if not on.again then status("Off") return end
         safe("Keep Playing", function()
-            save()
             if not on.archer then return status("Turn on Auto Archer") end
             local gs = ReplicatedStorage:FindFirstChild("GameState")
             if not gs then return end
@@ -1205,14 +1289,24 @@ do
     end)
     task.defer(function() -- after the settings preset
         local ok, data = pcall(function() return canSave and env.isfile(FILE) and HttpService:JSONDecode(env.readfile(FILE)) end)
-        if not ok or type(data) ~= "table" then return end
+        loaded = true
+        if not ok or type(data) ~= "table" then return save() end
         for _, key in ipairs({ "runs", "best", "last" }) do tally[key] = tonumber(data[key]) or 0 end
+        if type(data.past) == "table" then tally.past = data.past end
+        if type(data.since) == "table" and tonumber(data.since.at) then since = { at = tonumber(data.since.at), runs = tonumber(data.since.runs) or 0 } end
+        if type(data.live) == "table" and type(data.live.id) == "string" and type(data.live.round) == "number" then
+            live = data.live
+            if type(live.chests) ~= "table" then live.chests = {} end
+        end
+        showPast()
         if data.on ~= true then return end
         for _, flag in ipairs(KEEP) do
             local v = type(data.flags) == "table" and data.flags[flag]
             if v ~= nil and UI:getFlag(flag) ~= v then UI:setFlag(flag, v) end
         end
+        restoring = true
         UI:setFlag("again", true)
+        restoring = false
         UI:notify("Keep Playing is on", "It goes on by itself. Turn it off on the Combat tab.", "info")
     end)
 end
