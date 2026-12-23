@@ -35,7 +35,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Treasure Hunt",
     subtitle     = "Digs, sells and rebirths for you",
-    version      = "v1.5",
+    version      = "v1.6",
     glyph        = "T",
     theme        = "obsidian",
     configFolder = "TreasureHuntSimulator",
@@ -1109,26 +1109,86 @@ for _, c in ipairs(CRATES) do -- the ones for coins come after the ruby ones
         end
     end
 end
+local function collection(folder, rarity) -- how many kinds there are, and which you miss
+    local owned, all, miss = me.raw[41], 0, {}
+    for _, item in ipairs(folder and folder:GetChildren() or {}) do
+        if value(item, "Rarity") == rarity and not item:GetAttribute("HalloweenItem") then -- those only come from the Halloween crates
+            all += 1
+            if type(owned) ~= "table" or not ((tonumber(owned[item.Name]) or 0) > 0) then table.insert(miss, item.Name) end
+        end
+    end
+    table.sort(miss)
+    return all, miss
+end
+local goal, goalNames, nextGoal = 1, nil, nil
+do
+    local GOALS = { -- "count" is how many different ones are enough, nil is all of them
+        skins = { crate = "Tier6", folder = "Skins", rarity = 6, what = "Sacred skins" },
+        hat = { crate = "Tier6Hat", folder = "Hats", rarity = 7, what = "Godly hat", count = 1 },
+    }
+    goalNames = { "None", "All Sacred skins", "A Godly hat", "All Sacred skins, then a Godly hat" }
+    local goalSteps = { {}, { GOALS.skins }, { GOALS.hat }, { GOALS.skins, GOALS.hat } }
+    function nextGoal() -- what to buy for the goal, a line about it, and whether everything is reached
+        for _, step in ipairs(goalSteps[goal]) do
+            local all, miss = collection(ReplicatedStorage:FindFirstChild(step.folder), step.rarity)
+            if all == 0 or type(me.raw[41]) ~= "table" then return nil, "The game's list of your items has not loaded.", false end
+            local need = step.count or all
+            if all - #miss < need then
+                for _, c in ipairs(forSale) do
+                    if c[1] == step.crate then return c, ("%s: %d of %d. Buying %s."):format(step.what, all - #miss, need, c.title), false end
+                end
+                return nil, "The crate for this goal is not for sale.", false
+            end
+        end
+        return nil, "Goal reached.", true
+    end
+end
 local crates = tabCrates:addGroup("Buy Crates", true)
 local pick, keep, keepCoins = 1, 5000, 0
 toggle(crates, "Buy and Open", "Spends rubies or coins, never Robux.", "buyCrates")
 if #crateNames > 0 then
     crates:addDropdown("Which Crate", "The price is in rubies, unless it says coins.", crateNames, 1, function(_, i) pick = i or pick end, "crate")
 end
+crates:addDropdown("Crate Goal", "While Buy and Open is on, this picks the crate and stops when you have it.", goalNames, 1, function(_, i) goal = i or goal end, "crateGoal")
+local goalInfo = crates:addBanner("No goal. Buys the crate you picked.", "info")
 crates:addNumberBox("Keep Rubies", "Stops buying before you have fewer than this.", 0, 100000000, keep, function(v) keep = v end, { step = 100, flag = "keepRubies" })
 crates:addNumberBox("Keep Coins", "The same for crates that cost coins.", 0, 1e15, keepCoins, function(v) keepCoins = v end, { step = 1000000, flag = "keepCoins" })
 toggle(crates, "Open the Ones I Have", "Opens every crate you already own, one by one.", "openCrates")
 local crateInfo = crates:addStatGrid({
     { id = "rubies", label = "Rubies", value = "-" }, { id = "own", label = "Unopened crates", value = "-" }, { id = "opened", label = "Opened now", value = "0" },
 }, 3)
-local opened, lastPrize, openTimes = 0, nil, {}
+local opened, lastPrize, openTimes, rareDrops = 0, nil, {}, {}
+local checkRare
+do
+    local alerts = tabCrates:addGroup("Rare Drops", true)
+    toggle(alerts, "Rare Drop Alert", "Shows a message when a Sacred or Godly item drops.", "rareAlert", true)
+    toggle(alerts, "Alert Sound", "Plays a short sound with the message.", "rareSound")
+    function checkRare(crate, name)
+        local folder = ReplicatedStorage:FindFirstChild(crate:find("Hat") and "Hats" or "Skins")
+        local item = folder and folder:FindFirstChild(name)
+        local rarity = item and value(item, "Rarity") or 0
+        if rarity < 6 then return end
+        local kind = (rarity >= 7 and "Godly " or "Sacred ") .. (folder.Name == "Hats" and "hat" or "skin")
+        table.insert(rareDrops, 1, { name = name, kind = kind, rarity = rarity, at = os.date("%H:%M") })
+        UI:log(kind .. ": " .. name, "success")
+    if on.rareAlert then UI:notify(kind .. "!", "You got " .. name .. ".", "success", rarity >= 7 and 60 or 10) end
+        if on.rareSound then
+            local sound = Instance.new("Sound")
+            sound.SoundId, sound.Volume = "rbxasset://sounds/electronicpingshort.wav", 1
+            sound.Parent = game:GetService("SoundService")
+            sound:Play()
+            task.delay(3, function() sound:Destroy() end)
+        end
+    end
+end
 if ready and Events:FindFirstChild("ReceiveOpenCrate") then
     UI:track(Events.ReceiveOpenCrate.OnClientEvent:Connect(function(crate, prize)
+        local function nameOf(x) return typeof(x) == "Instance" and x.Name or tostring(x) end
+        checkRare(nameOf(crate), nameOf(prize))
         if not (on.buyCrates or on.openCrates) then return end
         opened += 1
         table.insert(openTimes, os.clock())
         lastPrize = tostring(prize)
-        UI:log("Crate: " .. lastPrize, "success")
     end))
 end
 local crateRest = 0
@@ -1137,14 +1197,36 @@ UI:loop(0.5, function()
     local own = 0
     for _, c in ipairs(CRATES) do own += tonumber(me.raw[c[2]]) or 0 end
     crateInfo.setMany({ rubies = short(me.rubies), own = tostring(own), opened = tostring(opened) })
+    local aim, line, reached
+    if goal > 1 then aim, line, reached = nextGoal() end
+    if aim and on.buyCrates and me.rubies - aim.rubies < keep and (tonumber(me.raw[aim[2]]) or 0) == 0 then
+        line = line:gsub("Buying (.+)%.$", "Waiting for rubies for %1.")
+    elseif goal > 1 and not reached and not on.buyCrates then
+        line = line:gsub("Buying .+$", "Turn on Buy and Open to start.")
+    end
+    goalInfo.Text = line or "No goal. Buys the crate you picked."
+    if reached and on.buyCrates then
+        UI:setFlag("buyCrates", false)
+        UI:notify("Goal reached", goalNames[goal] .. ". Buy and Open is off now.", "success", 30)
+        return
+    end
     if os.clock() < crateRest or not (on.buyCrates or on.openCrates) then return end
     local open
-    local wanted = on.buyCrates and forSale[pick]
+    local wanted = nil
+    if on.buyCrates then
+        if goal > 1 then wanted = aim else wanted = forSale[pick] end
+    end
     if wanted and (tonumber(me.raw[wanted[2]]) or 0) > 0 then open = wanted end
-    local pays = wanted and (wanted.rubies and me.rubies - wanted.rubies >= keep or wanted.coins and me.coins - wanted.coins >= keepCoins)
-    if not open and pays then
+    local pays = 0 -- how many you can buy without going under what you keep
+    if wanted and not open then
+        poll() -- fresh numbers: a rebirth or a shovel may just have cost you something
+        if not on.buyCrates then return end
+        pays = math.floor(wanted.rubies and (me.rubies - keep) / wanted.rubies or (me.coins - keepCoins) / wanted.coins)
+        pays = math.min(pays, goal > 1 and 10 or 25) -- fewer for a goal, so little is left over when you reach it
+    end
+    if not open and pays > 0 then
         local before = tonumber(me.raw[wanted[2]]) or 0
-        Events.BuyCrate:FireServer(wanted.obj, LocalPlayer.Name, 1)
+        Events.BuyCrate:FireServer(wanted.obj, LocalPlayer.Name, pays)
         if not waitFor(3, function() return (tonumber(me.raw[wanted[2]]) or 0) > before end) then crateRest = os.clock() + 20 end
         return
     end
@@ -1154,45 +1236,59 @@ UI:loop(0.5, function()
         end
     end
     if not open then return end
-    local before = tonumber(me.raw[open[2]])
-    Events.SendOpenCrate:FireServer(open.obj)
-    if not waitFor(3, function() return (tonumber(me.raw[open[2]]) or 0) < before end) then crateRest = os.clock() + 10 end
+    local before = tonumber(me.raw[open[2]]) or 0
+    local flag = wanted and "buyCrates" or "openCrates"
+    local sentNow = 0
+    for _ = 1, math.min(before, 25) do -- one by one is all the server takes, but it keeps up with ten a second
+        if not (on[flag] and UI:isAlive()) then break end
+        Events.SendOpenCrate:FireServer(open.obj)
+        sentNow += 1
+        task.wait(0.1)
+    end
+    if sentNow == 0 then return end
+    if waitFor(3, function() return (tonumber(me.raw[open[2]]) or 0) <= before - sentNow end) then
+        UI:log(("Opened %dx %s"):format(sentNow, open.title), "success")
+    else
+        crateRest = os.clock() + 10
+    end
 end)
 
 -- The game's own gift button: buys new crates and gives them to someone in this server
-local giving = tabCrates:addGroup("Send Crates", true)
-local giftPick, giftCount, sending = 1, 1, false
-local giftTo = giving:addPlayerDropdown("Send To", "Players in this server.", { excludeSelf = true })
-if #giftNames > 0 then
-    giving:addDropdown("Which Crate to Send", "Price for one. In rubies, unless it says coins.", giftNames, 1, function(_, i) giftPick = i or giftPick end, "giftCrate")
+do
+    local giving = tabCrates:addGroup("Send Crates", true)
+    local giftPick, giftCount, sending = 1, 1, false
+    local giftTo = giving:addPlayerDropdown("Send To", "Players in this server.", { excludeSelf = true })
+    if #giftNames > 0 then
+        giving:addDropdown("Which Crate to Send", "Price for one. In rubies, unless it says coins.", giftNames, 1, function(_, i) giftPick = i or giftPick end, "giftCrate")
+    end
+    giving:addNumberBox("How Many", "The game allows 100 at a time.", 1, 100, giftCount, function(v) giftCount = math.floor(v) end, { step = 1, flag = "giftCount" })
+    giving:addButton("Send", "Buys new ones for them. Crates you already own can only be traded. Asks first.", "Send", function()
+        local chosen = giftTo.get() -- read now: the list changes when players come and go
+        local crate, plr, count = gifts[giftPick], chosen and chosen.player, giftCount
+        if not (ready and me and crate) then return UI:notify("Can't send yet", "Your numbers have not loaded. Try again in a moment.", "warning") end
+        if not plr or not table.find(Players:GetPlayers(), plr) then return UI:notify("Pick a player", "There is nobody selected who is in this server.", "warning") end
+        local kind = crate.rubies and "rubies" or "coins"
+        local total = (crate.rubies or crate.coins) * count
+        if me[kind] < total then return UI:notify("Not enough " .. kind, ("That costs %s and you have %s."):format(short(total), short(me[kind])), "warning") end
+        local what = ("%dx %s"):format(count, crate.title)
+        UI:confirm("Send crates?", ("%s to %s (@%s) for %s %s. You can't get them back."):format(what, plr.DisplayName, plr.Name, short(total), kind), function()
+            if sending then return end
+            if not table.find(Players:GetPlayers(), plr) then return UI:notify("Not sent", plr.Name .. " left the server.", "warning") end
+            poll()
+            local before = me[kind]
+            if before < total then return UI:notify("Not sent", "You don't have enough " .. kind .. " any more.", "warning") end
+            sending = true
+            Events.BuyCrate:FireServer(crate.obj, plr.Name, count)
+            local paid = waitFor(4, function() return me[kind] < before end)
+            sending = false
+            if paid then
+                UI:notify("Sent", what .. " to " .. plr.Name .. ".", "success")
+            elseif UI:isAlive() then
+                UI:notify("Probably not sent", "Your " .. kind .. " did not go down. Check them before you try again.", "warning", 8)
+            end
+        end, { confirmText = "Send" })
+    end)
 end
-giving:addNumberBox("How Many", "The game allows 100 at a time.", 1, 100, giftCount, function(v) giftCount = math.floor(v) end, { step = 1, flag = "giftCount" })
-giving:addButton("Send", "Buys new ones for them. Crates you already own can only be traded. Asks first.", "Send", function()
-    local chosen = giftTo.get() -- read now: the list changes when players come and go
-    local crate, plr, count = gifts[giftPick], chosen and chosen.player, giftCount
-    if not (ready and me and crate) then return UI:notify("Can't send yet", "Your numbers have not loaded. Try again in a moment.", "warning") end
-    if not plr or not table.find(Players:GetPlayers(), plr) then return UI:notify("Pick a player", "There is nobody selected who is in this server.", "warning") end
-    local kind = crate.rubies and "rubies" or "coins"
-    local total = (crate.rubies or crate.coins) * count
-    if me[kind] < total then return UI:notify("Not enough " .. kind, ("That costs %s and you have %s."):format(short(total), short(me[kind])), "warning") end
-    local what = ("%dx %s"):format(count, crate.title)
-    UI:confirm("Send crates?", ("%s to %s (@%s) for %s %s. You can't get them back."):format(what, plr.DisplayName, plr.Name, short(total), kind), function()
-        if sending then return end
-        if not table.find(Players:GetPlayers(), plr) then return UI:notify("Not sent", plr.Name .. " left the server.", "warning") end
-        poll()
-        local before = me[kind]
-        if before < total then return UI:notify("Not sent", "You don't have enough " .. kind .. " any more.", "warning") end
-        sending = true
-        Events.BuyCrate:FireServer(crate.obj, plr.Name, count)
-        local paid = waitFor(4, function() return me[kind] < before end)
-        sending = false
-        if paid then
-            UI:notify("Sent", what .. " to " .. plr.Name .. ".", "success")
-        elseif UI:isAlive() then
-            UI:notify("Probably not sent", "Your " .. kind .. " did not go down. Check them before you try again.", "warning", 8)
-        end
-    end, { confirmText = "Send" })
-end)
 
 -- === STATS TAB ===
 do
@@ -1218,6 +1314,8 @@ do
     hats:addBanner("This is about Bowtie, Tophat and Wings. The three dark ones only come from the Death Hat Crate, which costs Halloween candy.", "info")
     hats:addBanner("Averages, not promises. They count the rubies you have above Keep Rubies, and every skin being equally likely within Sacred. The ruby rate is from the last 3 minutes.", "info")
 
+    local best = tabStats:addGroup("Best Drops", true):addBanner("No Sacred or Godly drops since the hub opened.", "info")
+
     local function long(sec)
         if sec ~= sec or sec == math.huge then return "-" end
         if sec >= 172800 then return ("%.1f days"):format(sec / 86400) end
@@ -1228,17 +1326,6 @@ do
         local obj = crateFolder and crateFolder:FindFirstChild(crate)
         local percent = value(obj and obj:FindFirstChild("PercentOdds"), tostring(rarity)) or 0
         return percent / (rarity == 7 and 10000 or 100) * (has("Luck") and (rarity == 5 or rarity == 6) and 2 or 1)
-    end
-    local function collection(folder, rarity) -- how many kinds there are, and which you miss
-        local owned, all, miss = me.raw[41], 0, {}
-        for _, item in ipairs(folder and folder:GetChildren() or {}) do
-            if value(item, "Rarity") == rarity and not item:GetAttribute("HalloweenItem") then -- those only come from the Halloween crates
-                all += 1
-                if type(owned) ~= "table" or not ((tonumber(owned[item.Name]) or 0) > 0) then table.insert(miss, item.Name) end
-            end
-        end
-        table.sort(miss)
-        return all, miss
     end
     local function price(crate) return value(crateFolder and crateFolder:FindFirstChild(crate), "RubyCost") or 0 end
     UI:loop(1, function()
@@ -1251,13 +1338,22 @@ do
             if gap < 6 then gaps, busySec = gaps + 1, busySec + gap end -- longer: it was switched off in between
         end
         local perMin = gaps >= 4 and busySec > 0 and gaps / busySec * 60 or nil
-        local open = perMin or 40 -- what was measured on a live server
+        local open = perMin or 340 -- what was measured on a live server
         local coins, rubies = perMinute(2), perMinute(3)
         sums.setMany({
             time = clock(os.clock() - begun), coins = short(earned), rubies = short(gems), chests = tostring(chestsOpened), crates = tostring(opened),
             rebirths = tostring(me.rebirths - firstRebirths), coinsH = coins and short(coins * 60) or "...", rubiesH = rubies and short(rubies * 60) or "...",
             speed = perMin and ("%.0f"):format(perMin) or "-",
         })
+        if #rareDrops > 0 then
+            local list = table.clone(rareDrops) -- newest first, Godly on top
+            for i, d in ipairs(list) do d.order = i end
+            table.sort(list, function(a, b) if a.rarity ~= b.rarity then return a.rarity > b.rarity end return a.order < b.order end)
+            local lines = {}
+            for i = 1, math.min(10, #list) do lines[i] = ("%s  %s (%s)"):format(list[i].at, list[i].name, list[i].kind) end
+            if #list > 10 then table.insert(lines, ("and %d more"):format(#list - 10)) end
+            best.Text = table.concat(lines, "\n")
+        end
         local spare = math.max(0, me.rubies - keep)
         local function earn(need) -- seconds until you have that many
             if need <= spare then return 0 end
