@@ -35,7 +35,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Treasure Hunt",
     subtitle     = "Digs, sells and rebirths for you",
-    version      = "v1.8",
+    version      = "v1.9",
     glyph        = "T",
     theme        = "obsidian",
     configFolder = "TreasureHuntSimulator",
@@ -416,7 +416,7 @@ start:addButtonRow("Whole Farm", "Digs, sells and buys shovels. Rebirth has its 
         UI:notify("Farm is running", "It moves you around by itself. All Off puts you back.", "success", 6)
     end },
     { text = "All Off", callback = function()
-        for _, flag in ipairs({ "dig", "depth", "autoChest", "sell", "shovels", "pets", "rebirth" }) do UI:setFlag(flag, false) end
+        for _, flag in ipairs({ "dig", "depth", "autoChest", "bestRubies", "sell", "shovels", "pets", "rebirth" }) do UI:setFlag(flag, false) end
     end },
 })
 local now = tabFarm:addGroup("Right Now", true)
@@ -451,7 +451,8 @@ local depthInfo = plunge:addStatGrid({
 }, 3)
 
 local hunt = tabFarm:addGroup("Chests and Rubies", true)
-toggle(hunt, "Auto Chest", "Goes to every chest in the area below. Best for rubies.", "autoChest")
+toggle(hunt, "Best Rubies", "Dives to where the rich chests are and stays there. Picks the mine and depth itself.", "bestRubies")
+toggle(hunt, "Auto Chest", "Goes to every chest in the area below. Best Rubies goes before this.", "autoChest")
 toggle(hunt, "Dig for Hidden Chests", "Digs out the sand in the area to find buried chests. The game hides them until then.", "findMore", true)
 local longest = 60
 hunt:addSlider("Longest Chest", "Skips chests that take longer than this to open.", 2, 180, longest, function(v) longest = v end,
@@ -499,7 +500,7 @@ local failed, lastSell, carrying, soldOut = {}, os.clock(), false, 0
 local rebirthsDone = 0
 local doing = "Off"
 local home, homeCollapse -- where you were when the farm took over
-local function busy() return on.dig or on.autoChest or on.depth end
+local function busy() return on.dig or on.autoChest or on.bestRubies or on.depth end
 local function rebirthing() return on.rebirth and not on.depth end -- it would take the shovel on the way down
 local function waitFor(sec, check) -- asks the server again until it is so
     local t = os.clock()
@@ -657,7 +658,7 @@ local function chestTime(b) -- seconds to open it, nil to leave it alone
     local tool = TOOLS[me.shovel]
     local sec = math.ceil(math.max(rest, 0) / power) * pause(tool and tool.speed or 1)
     local limit = longest
-    if rebirthing() and not on.autoChest then limit = math.min(limit, 3) end
+    if rebirthing() and not (on.autoChest or on.bestRubies) then limit = math.min(limit, 3) end
     return sec <= limit and sec or nil, rest
 end
 
@@ -741,12 +742,14 @@ end
 local function center() return zone.center or home end
 local function inColumn(p, mine) -- inside the area, looking from above
     if math.abs(p.X - mine.start.X) >= 30 or math.abs(p.Z - mine.start.Z) >= 30 then return false end
+    if zone.over then return mine == zone.over.mine end -- Best Rubies picks its own area
     if zone.kind == EVERYWHERE then return true end
     if zone.kind ~= AROUND then return zone.kind == mine.name end
     local c = center()
     return c and (Vector3.new(p.X - c.X, 0, p.Z - c.Z)).Magnitude <= zone.size or false
 end
 local function depths() -- highest and lowest Y of the area
+    if zone.over then return 3.6 - zone.over.from, -math.huge end
     local top, bottom = 3.5 - math.min(zone.from, zone.to), 3.5 - math.max(zone.from, zone.to)
     if math.max(zone.from, zone.to) >= NO_LIMIT then bottom = -math.huge end
     return top + 0.1, bottom - 0.1
@@ -754,9 +757,10 @@ end
 local function inArea(p, mine)
     local top, bottom = depths()
     if p.Y > top or p.Y < bottom or not inColumn(p, mine) then return false end
-    return zone.kind ~= AROUND or (p - center()).Magnitude <= zone.size
+    return zone.over ~= nil or zone.kind ~= AROUND or (p - center()).Magnitude <= zone.size
 end
 local function areaMine() -- where to dig for hidden ones: the weakest sand when every mine is fine
+    if zone.over then return zone.over.mine end
     if zone.kind == AROUND then
         local c = center()
         local best, away
@@ -782,7 +786,9 @@ local function nextChest()
                 local travel = spot and inReach(b.Position) and 0 or 0.5
                 local s = ((value(b, "RubyReward") or 0) + 1) / (sec + travel + 0.05)
                 if lastTry[1] == b and limit - lastTry[2] < 5 then s *= 3 end -- finish what it started
-                if not score or s > score then best, score = b, s end
+                local rich = not zone.over or s >= zone.over.floor -- digging on pays more than a poor chest
+                if zone.diving and (sec > 1 or not (spot and inReach(b.Position))) then rich = false end
+                if rich and (not score or s > score) then best, score = b, s end
             end
         end
     end
@@ -795,7 +801,7 @@ local function bestToBreak(list, mine) -- the block that uncovers the most hidde
         local p = b.Position
         if mineAt(p) == mine and not chests[b] and diggable(b) then
             local rest = left(b)
-            local s = (from.Y - p.Y) / 6 * 0.3 - math.ceil(rest / power) * 3
+            local s = (from.Y - p.Y) / 6 * (zone.digging and zone.pull or 0.3) - math.ceil(rest / power) * 3
             if rest > 0 and (not score or s + #SIDES > score) then -- looking up the places around it is the slow part
                 local new = 0
                 for i, name in ipairs(neighbors(b)) do if not known[name] and inArea(p + SIDES[i], mine) then new += 1 end end
@@ -807,11 +813,11 @@ local function bestToBreak(list, mine) -- the block that uncovers the most hidde
 end
 local function wayDown(list, mine) -- the deepest block above the area
     local top = depths()
-    if zone.kind == AROUND then top = math.min(top, center().Y + zone.size) end
+    if zone.kind == AROUND and not zone.over then top = math.min(top, center().Y + zone.size) end
     local best
     for _, b in ipairs(list) do
         local p = b.Position
-        if p.Y > top and (not best or p.Y < best.Position.Y) and inColumn(p, mine) and not chests[b] and diggable(b) and left(b) > 0 then best = b end
+        if p.Y > top and (not best or p.Y < best.Position.Y) and inColumn(p, mine) and not b:FindFirstChild("Reward") and diggable(b) and left(b) > 0 then best = b end
     end
     return best
 end
@@ -838,6 +844,18 @@ local function unloaded(mine) -- a dug out place in the area whose neighbors we 
     if not best and visited[mine] ~= collapsed then return surface(mine) end
     return best
 end
+function zone.follow(b) -- closer to a block in reach, in steps so small that the farm needn't wait for the server
+    local best, away
+    for _, v in ipairs(AROUND_YOU) do
+        local p = b.Position + v
+        if gone[tostring(p)] and (p - spot).Magnitude < 19 then
+            local d = v.Magnitude
+            if not away or d < away then best, away = p, d end
+        end
+    end
+    if best and away < (b.Position - spot).Magnitude - 3 then return goTo(best) end
+    if (b.Position - spot).Magnitude > 40 then goTo(openCell(b)) end
+end
 local descend = false -- still on the way down to the area
 local function uncover()
     local mine = areaMine()
@@ -852,7 +870,7 @@ local function uncover()
         local b = bestToBreak(list, mine)
         if b then descend = false elseif descend then b = wayDown(list, mine) end
         if b then
-            if (b.Position - spot).Magnitude > 30 then goTo(openCell(b)) end
+            if (b.Position - spot).Magnitude > 22 then zone.follow(b) end
             return b
         end
     end
@@ -885,7 +903,7 @@ local function huntChests()
         if not spot or not inReach(b.Position) then goTo(openCell(b)) end
         return b
     end
-    if on.findMore then return uncover() end
+    if on.findMore or zone.over then return uncover() end
     doing = "Waiting for chests"
     if not spot then local hut = bestHut() if hut then goTo(hut.sell) end end
 end
@@ -971,6 +989,85 @@ local function digDown()
     end
 end
 
+-- Best Rubies. Measured live: which chests a mine has depends on the depth only, so the softest
+-- sand wins. { layers down, rubies a minute with one hit per block }; the first one is a guess.
+zone.pull = 1 -- how much one layer deeper is worth on the way down, in uncovered places
+zone.bands = { { 0, 1500 }, { 200, 3800 }, { 500, 7500 } }
+function zone.plan()
+    local low = {}
+    for name, p in pairs(gone) do
+        local mine = p ~= true and badHole[name] ~= collapsed and mineAt(p)
+        if mine and (not low[mine] or p.Y < low[mine].Y) then low[mine] = p end
+    end
+    local time = value(workspace:FindFirstChild("Settings"), "TimeUntilCollapse") or 600
+    local best, score
+    for _, mine in ipairs(MINES) do
+        if unlocked(mine) then
+            local from = low[mine] or surface(mine)
+            for _, band in ipairs(zone.bands) do
+                local y = math.min(from.Y, 3.5 - band[1] * 6)
+                local sec, at = 0, from.Y
+                while at > y and sec < time do
+                    sec += downTime(at, mine) * 10
+                    at -= 120
+                end
+                local rate = band[2] / math.max(1, math.ceil(sandHealth(y, mine) / power))
+                local total = rate * math.max(0, time - sec)
+                if not score or total > score * 1.02 then -- the softest mine when it hardly matters
+                    -- poor chests are left alone only when you hit hard: with a weak shovel every chest is slow
+                    best, score = { mine = mine, from = band[1] * 6, hole = low[mine], collapse = collapsed, dive = sec, floor = power >= 10000 and rate / 60 * 0.7 or 0 }, total
+                end
+            end
+        end
+    end
+    return best
+end
+function zone.hunt()
+    if not zone.over or zone.over.collapse ~= collapsed then
+        if os.clock() - lastScan < 0.6 then return end
+        lastScan = os.clock()
+        zone.over, zone.diving, zone.digging, dive = zone.plan(), true, false, nil
+        if not zone.over then doing = "Mine not unlocked" return end
+    end
+    local over = zone.over
+    if zone.diving and over.dive > (zone.longDive or 15) and not over.goal then -- a long way: take the chests along, so it pays from the start
+        over.goal, over.from, zone.diving, zone.digging = over.from, 0, false, true
+        visit(over.hole or surface(over.mine))
+        return
+    end
+    if over.goal and spot and mineAt(spot) == over.mine and spot.Y <= 3.5 - over.goal then
+        over.from, over.goal, zone.digging = over.goal, nil, false
+    end
+    if zone.diving then
+        if spot and mineAt(spot) == over.mine and spot.Y <= 3.5 - over.from then
+            zone.diving, dive = false, nil
+        else
+            local rich = nextChest() -- a quick one in reach, without leaving the way down
+            if rich then
+                doing = "Opening a " .. (value(rich, "Mat") or "chest")
+                return rich
+            end
+            if not dive then
+                if not over.started then
+                    over.started = true
+                    dive = { mine = over.mine, choice = depthMine, collapse = collapsed, hole = over.hole }
+                    emptySince = nil
+                    visit(over.hole or surface(over.mine))
+                else
+                    zone.over = nil -- got stuck: look for another way
+                end
+                return
+            end
+            local b = digDown()
+            doing = ("Diving to %s studs"):format(short(over.from))
+            return b
+        end
+    end
+    local b = huntChests()
+    if zone.digging and doing == "Looking for chests" then doing = ("Digging to %s studs"):format(short(over.goal)) end
+    return b
+end
+
 -- One step at a time: money first, then the next hit
 local function letGo(stay) -- back to where you were before the farm took over
     if not home then return end
@@ -980,6 +1077,7 @@ local function letGo(stay) -- back to where you were before the farm took over
         back = m and m.sell or back
     end
     home, shaft, spot, dive = nil, nil, nil, nil
+    zone.over, zone.diving, zone.digging = nil, nil, nil
     local char, _, root = parts()
     if char and not stay then
         root.CFrame = CFrame.new(back.X, back.Y, back.Z)
@@ -992,7 +1090,7 @@ local function step()
     if not (ready and me and root) then return end
     if busy() and not home then home, homeCollapse = realPos(root), collapsed end
     if not busy() then
-        if home then letGo(dive ~= nil and dive.collapse == collapsed) end -- the depth digger leaves you at the bottom
+        if home then letGo(dive ~= nil and dive.collapse == collapsed and not zone.over) end -- the depth digger leaves you at the bottom
         doing = (on.sell or on.rebirth or on.shovels or on.pets) and "Waiting for you to dig" or "Off"
     end
 
@@ -1026,8 +1124,11 @@ local function step()
     power = (config(tool, "BlockDamage") or 1) + petPower() + bonus
     if os.clock() < nextHit or os.clock() < settle then return end
     local b
-    if on.depth then b = digDown() elseif on.autoChest then b = huntChests() else b = digSand() end
-    if not on.depth then dive = nil end
+    if on.depth or not on.bestRubies then
+        if zone.over then zone.over, zone.diving, zone.digging, dive = nil, nil, nil, nil end
+    end
+    if on.depth then b = digDown() elseif on.bestRubies then b = zone.hunt() elseif on.autoChest then b = huntChests() else b = digSand() end
+    if not on.depth and not zone.diving then dive = nil end
     if b and spot and os.clock() >= settle and inReach(b.Position) and serverSees(b.Position) then hit(tool, b) end
 end
 local problem
