@@ -53,7 +53,7 @@ end
 local UI = CoolGUI.new({
     title        = "GloryBound",
     subtitle     = "Training and combat",
-    version      = "v1.8",
+    version      = "v1.9",
     glyph        = "G",
     theme        = "obsidian",
     configFolder = "GloryBound",
@@ -399,11 +399,17 @@ local function rootOf(model)
     local root = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
     return root and root:IsA("BasePart") and root or nil
 end
+local function weakSpot(model) -- Gaea (round 100) opens her heart now and then
+    if (tonumber(model:GetAttribute("GaeaHeart")) or 0) <= 0 then return nil end
+    local torso = model:FindFirstChild("Torso")
+    local core = torso and torso:FindFirstChild("Core") or model:FindFirstChild("Core", true)
+    return core and core:IsA("BasePart") and core or nil
+end
 local function addModel(list, model, kind)
     local root = model:IsA("Model") and model:IsDescendantOf(workspace) and rootOf(model)
     local hp = tonumber(model:GetAttribute("Health")) or 1
     if not root or hp <= 0 or model:GetAttribute("AIState") == "Dead" then return end
-    table.insert(list, { model = model, root = root, hp = hp, max = tonumber(model:GetAttribute("MaxHealth")) or hp, kind = kind, owner = model,
+    table.insert(list, { model = model, root = root, aim = weakSpot(model) or root, hp = hp, max = tonumber(model:GetAttribute("MaxHealth")) or hp, kind = kind, owner = model,
         name = model:GetAttribute("DisplayName") or model.Name, class = model:GetAttribute("PvpKit") or model:GetAttribute("Kit") })
 end
 local function findFoes()
@@ -413,7 +419,7 @@ local function findFoes()
         local hum = char and char:FindFirstChildOfClass("Humanoid")
         local root = char and char:FindFirstChild("HumanoidRootPart")
         if root and hum and hum.Health > 0 and char:GetAttribute("Downed") ~= true then
-            table.insert(list, { model = char, root = root, hp = hum.Health, max = hum.MaxHealth, kind = "player", owner = plr, name = plr.DisplayName,
+            table.insert(list, { model = char, root = root, aim = root, hp = hum.Health, max = hum.MaxHealth, kind = "player", owner = plr, name = plr.DisplayName,
                 class = plr:GetAttribute("PvpKit") or plr:GetAttribute("Kit") })
         end
     end
@@ -438,6 +444,7 @@ toggle(archer, "Auto Archer", "Fights for you with a bow: keeps its distance, ai
 archer:addSlider("Keep Distance", "How far it tries to stay from its target.", 15, 60, keepAway, function(v) keepAway = v end, { suffix = " studs", flag = "keepAway" })
 toggle(archer, "Circle Around Swarms", "With five or more beasts near you it runs wide circles through the arena, so they end up behind you instead of around you.", "swarm", true)
 toggle(archer, "Boss Tactics", "Against bosses it shoots fast instead of drawing the bow when your boons work per hit, and stands 38 studs away when you have Orion's Reach.", "bossy", true)
+toggle(archer, "Leave Danger Zones", "Walks out of the marked spots on the ground before they go off, dashes when walking is too slow, and breaks free from vines.", "zones", true)
 toggle(archer, "Charged Shots", "Draws the bow fully when the target is far or two stand in a line. Quick shots up close.", "charge", true)
 toggle(archer, "Pick Boons", "Takes the best boon for a bow when the cards come up. You have 2 seconds to choose yourself.", "boons", true)
 toggle(archer, "Against Players Too", "Off: it waits in PvP. The game looks for players who are not really playing there, and others can report you.", "archerPvp")
@@ -513,26 +520,45 @@ local solidOnly -- walls and props, not characters
 local function wallRay(from, way)
     return workspace:Raycast(from, way, solidOnly)
 end
+local function gaeaGround() -- the ledges and pillars that rise in Gaea's fight
+    local things = workspace:FindFirstChild("ChallengeObjects")
+    return things and things:FindFirstChild("AscGaeaTerrain")
+end
 local function clearView(from, foe)
     local skip = RaycastParams.new()
     skip.FilterType = Enum.RaycastFilterType.Exclude
     skip.RespectCanCollide = true
     local hide = { LocalPlayer.Character }
     for _, other in ipairs(fight.foes) do table.insert(hide, other.model) end
+    local ground = gaeaGround()
+    table.insert(hide, ground and ground:FindFirstChild("Shell")) -- the shell around Gaea herself
     skip.FilterDescendantsInstances = hide
-    return workspace:Raycast(from, foe.root.Position - from, skip) == nil
+    return workspace:Raycast(from, foe.aim.Position - from, skip) == nil
+end
+local function weakerSister() -- the one with more health left; changes when they are a tenth apart
+    local a, b
+    for _, foe in ipairs(fight.foes) do
+        if foe.model:GetAttribute("CreatureId") == "gaea_daughter" then
+            if not a then a = foe else b = b or foe end
+        end
+    end
+    if not b then return nil end
+    local apart = a.hp / a.max - b.hp / b.max
+    if math.abs(apart) < 0.1 and fight.target and (fight.target.model == a.model or fight.target.model == b.model) then return fight.target end
+    return apart >= 0 and a or b
 end
 local function chooseTarget(root)
     local range = fight.ranged and fight.reach or aimRange
     local beastsOnly = archerOn() and not on.archerPvp
     local best, bestScore
+    local sisters = on.bossy and beastsOnly and weakerSister() -- wear Gaea's two daughters down together, they heal each other
     for _, foe in ipairs(fight.foes) do
         local far = gap(root, foe)
         local keep = fight.target and foe.model == fight.target.model
         if far <= range * (keep and 1.3 or 1) and math.abs(foe.root.Position.Y - root.Position.Y) < (fight.ranged and 60 or 12)
             and not (on.playersOnly and foe.kind ~= "player") and not (beastsOnly and foe.kind == "player") and not shielded(foe.owner, foe.model) and clearView(root.Position, foe) then
             local score = pickBy == "Lowest health" and foe.hp or pickBy == "In front of you" and angleTo(root, foe.root.Position) or far
-            if keep then score = -math.huge end
+            if sisters then score = foe.model == sisters.model and -1e6 or score elseif keep then score = -math.huge end
             if not best or score < bestScore then best, bestScore = foe, score end
         end
     end
@@ -631,8 +657,8 @@ local function startDodge(root, hit, way)
 end
 
 local function aimSpot(foe, root, shot) -- where the target will be when the arrow gets there
-    local spot = foe.root.Position
-    if not fight.ranged then return spot end
+    if not fight.ranged then return foe.root.Position end
+    local spot = foe.aim.Position
     local ping = 0
     pcall(function() ping = math.clamp(LocalPlayer:GetNetworkPing(), 0, 0.3) end)
     return spot + flat(foe.root.AssemblyLinearVelocity) * ((spot - root.Position).Magnitude / (shot or fight.shot) + 0.08 + ping)
@@ -848,6 +874,58 @@ local function wayRound(root) -- which way to circle, and how much that counts: 
     if lastWay and lastWay:Dot(along) < 0 then along = -along end -- keep going the way you run already
     return (along + out.Unit * math.clamp((45 - out.Magnitude) / 25, -1, 1)).Unit, math.min((n - 4) / 6, 1) * 10
 end
+local function dangerZones() -- the marks bosses put on the ground: a circle, or a strip that starts at the mark
+    local list, now = {}, workspace:GetServerTimeNow()
+    if not on.zones then return list end
+    for _, mark in ipairs(CollectionService:GetTagged("BossMark")) do
+        local kind = mark:GetAttribute("Kind")
+        local at = tonumber(mark:GetAttribute("ImpactAt"))
+        local stays = kind == "puddle"
+        if mark:IsA("BasePart") and mark:IsDescendantOf(workspace) and kind ~= "dust" and mark:GetAttribute("Dry") ~= true
+            and (stays or mark:GetAttribute("Struck") == nil and at and at > now - 0.3) then
+            local dir, long = mark:GetAttribute("Dir"), tonumber(mark:GetAttribute("Length"))
+            local strip = long and typeof(dir) == "Vector3" and flat(dir).Magnitude > 0.01
+            table.insert(list, {
+                from = mark.Position, dir = strip and flat(dir).Unit, long = long,
+                wide = strip and (tonumber(mark:GetAttribute("Width")) or 5) / 2 or tonumber(mark:GetAttribute("Radius")) or 6,
+                left = stays and 0 or math.max(0, at - now),
+            })
+        end
+    end
+    return list
+end
+local function depthIn(zone, spot) -- how many studs you are inside it, with some room for your body; 0 is safe
+    local to = spot - zone.from
+    if math.abs(to.Y) > 14 then return 0 end
+    to = flat(to)
+    if not zone.dir then return math.max(0, zone.wide + 2.5 - to.Magnitude) end
+    local along = to:Dot(zone.dir)
+    return math.max(0, math.min(along + 2.5, zone.long + 2.5 - along, zone.wide + 2.5 - (to - zone.dir * along).Magnitude))
+end
+local function deepest(zones, spot)
+    local worst, left = 0, math.huge
+    for _, zone in ipairs(zones) do
+        local deep = depthIn(zone, spot)
+        if deep > 0 then worst, left = math.max(worst, deep), math.min(left, zone.left) end
+    end
+    return worst, left
+end
+local HOP = Vector3.new(0, 3.2, 0) -- what you can jump onto
+local vineAt = -math.huge
+local function breakVines(root) -- the game's own "break free" prompt on you, held as long as it asks
+    if not on.zones or os.clock() - vineAt < 0.3 or LocalPlayer.Character:GetAttribute("Vined") == nil then return end
+    local prompt = root:FindFirstChild("BreakVine")
+    if not prompt or not prompt:IsA("ProximityPrompt") or not prompt.Enabled then return end
+    vineAt = math.huge
+    task.spawn(function()
+        pcall(function()
+            prompt:InputHoldBegin()
+            task.wait(prompt.HoldDuration + 0.1)
+            prompt:InputHoldEnd()
+        end)
+        vineAt = os.clock()
+    end)
+end
 local function chooseWay(root)
     local hide = { LocalPlayer.Character }
     for _, name in ipairs({ "ActiveEnemies", "FX" }) do table.insert(hide, workspace:FindFirstChild(name)) end
@@ -856,7 +934,8 @@ local function chooseWay(root)
     solidOnly.FilterType, solidOnly.RespectCanCollide, solidOnly.FilterDescendantsInstances = Enum.RaycastFilterType.Exclude, true, hide
     local here = root.Position
     local foe = fight.target or nearest(root)
-    if not foe then -- between rounds: back to the middle
+    local zones = dangerZones()
+    if not foe and deepest(zones, here) == 0 then -- between rounds: back to the middle
         local arena = workspace:FindFirstChild("Arena")
         local middle = arena and arena:FindFirstChild("FloorCenter")
         local to = middle and flat(middle.Position - here)
@@ -870,10 +949,13 @@ local function chooseWay(root)
     elseif not stuck.spot then
         stuck.at, stuck.spot = os.clock(), here
     end
-    local toFoe = flat(foe.root.Position - here)
+    local goal = foe and foe.root.Position or here
+    local toFoe = flat(goal - here)
     local around = toFoe.Magnitude > 0.1 and Vector3.new(-toFoe.Z, 0, toFoe.X).Unit * turnSide or Vector3.xAxis
-    local seen = wallRay(here, foe.root.Position - here) == nil
-    if seen then route = nil else findRoute(here, foe.root.Position) end
+    local climb = gaeaGround() ~= nil
+    local seen
+    if climb and foe then seen = clearView(here, foe) else seen = wallRay(here, goal - here) == nil end
+    if seen then route = nil else findRoute(here, goal) end
     local round, much = wayRound(root)
     local wish = keepAway
     if bossFight(foe) and hasBoon("orions_reach") and blessingRange() >= 38 then wish = math.max(wish, 38) end -- its full 30% starts at 36 studs
@@ -881,7 +963,9 @@ local function chooseWay(root)
     for i = 0, 15 do
         local angle = i * math.pi / 8
         local way = Vector3.new(math.cos(angle), 0, math.sin(angle))
-        if not wallRay(here, way * 5) and wallRay(here + way * 5, Vector3.yAxis * -12) then
+        local open = not wallRay(here, way * 5)
+        if not open and climb then open = not wallRay(here + HOP, way * 5) end -- a ledge to jump onto
+        if open and wallRay(here + (climb and HOP or Vector3.zero) + way * 5, Vector3.yAxis * -(climb and 16 or 12)) then
             local spot, score = here + way * 8, 0
             local hit = wallRay(here, way * 16)
             if hit then score -= (16 - (hit.Position - here).Magnitude) * 0.6 end -- don't run into a corner
@@ -890,9 +974,14 @@ local function chooseWay(root)
                 if far < 20 then score -= (20 - far) ^ 2 / 12 end
             end
             if round then score += way:Dot(round) * much end
-            score -= math.abs(flat(foe.root.Position - spot).Magnitude - wish) * 0.35
+            if foe then score -= math.abs(flat(goal - spot).Magnitude - wish) * 0.35 end
+            for _, zone in ipairs(zones) do
+                local deep = depthIn(zone, spot)
+                if deep > 0 then score -= (30 + deep * 3) * (zone.left > 2.5 and 0.4 or 1) end
+                if zone.left < 0.6 and depthIn(zone, here + way * 4) > 0 then score -= 10 end -- not through one that is about to go off
+            end
             if seen then score += way:Dot(around) * 1.5 elseif route then score += way:Dot(flat(route - here).Unit) * 14 end
-            if wallRay(spot, foe.root.Position - spot) then score -= 5 end
+            if wallRay(spot, goal - spot) then score -= 5 end
             if lastWay then score += way:Dot(lastWay) * 1.5 end
             if stuck.avoid and os.clock() < stuck.till then score -= math.max(0, way:Dot(stuck.avoid)) * 25 end
             if not best or score > bestScore then best, bestScore = way, score end
@@ -911,6 +1000,14 @@ UI:loop(0.1, function()
         lastWay = legs
         local _, close = nearest(root)
         local wait = outside(Combat.getCooldowns) or {}
+        breakVines(root)
+        if legs and not dodging and (wait.dashCharges or 0) > 0 and os.clock() - dodgedAt > 0.6 then
+            local _, hum = body()
+            local deep, left = deepest(dangerZones(), root.Position)
+            if deep > 0 and left > 0.05 and deep / math.max(hum.WalkSpeed, 1) > left - 0.15 and deepest(dangerZones(), root.Position + legs * 18) == 0 then
+                startDodge(root, { from = root.Position - legs }, legs) -- too late to walk out
+            end
+        end
         if legs and close < 6 and not dodging and os.clock() - dodgedAt > 0.8 and (wait.dashCharges or 0) >= (wait.dashMaxCharges or 2) then
             startDodge(root, { from = root.Position - legs }, legs) -- someone got too close
         end
@@ -919,7 +1016,14 @@ end)
 RunService:BindToRenderStep(WALK, Enum.RenderPriority.Input.Value + 1, function()
     if not legs or dodging or steering() then return end
     local _, hum = body()
-    if hum and hum.WalkSpeed > 0 then hum:Move(legs, false) end
+    if hum and hum.WalkSpeed > 0 then
+        hum:Move(legs, false)
+        if gaeaGround() and solidOnly then
+            local _, _, root = body()
+            local low = root.Position - Vector3.new(0, 1.6, 0)
+            if wallRay(low, legs * 3.5) and not wallRay(root.Position + HOP, legs * 5) then hum.Jump = true end
+        end
+    end
 end)
 UI:onUnload(function()
     legs = nil
@@ -1165,7 +1269,7 @@ end)
 do
     local HttpService = game:GetService("HttpService")
     local FILE = "GloryBound/keep_playing.json" -- the hub starts again in every place, this is how it knows to go on
-    local KEEP = { "archer", "keepAway", "swarm", "bossy", "charge", "boons", "stopRuns", "stopHours" }
+    local KEEP = { "archer", "keepAway", "swarm", "bossy", "zones", "charge", "boons", "stopRuns", "stopHours" }
     local canSave = type(env.writefile) == "function" and type(env.readfile) == "function" and type(env.isfile) == "function"
     if not canSave then againToggle.setEnabled(false) end
     local tally, written = { runs = 0, best = 0, last = 0, past = {} }, nil
