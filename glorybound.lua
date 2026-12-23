@@ -53,7 +53,7 @@ end
 local UI = CoolGUI.new({
     title        = "GloryBound",
     subtitle     = "Training and combat",
-    version      = "v1.10",
+    version      = "v1.11",
     glyph        = "G",
     theme        = "obsidian",
     configFolder = "GloryBound",
@@ -1088,7 +1088,7 @@ RunService:BindToRenderStep(WALK, Enum.RenderPriority.Input.Value + 1, function(
     local _, hum = body()
     if hum and hum.WalkSpeed > 0 then
         hum:Move(legs, false)
-        if plan.gaeaGround() and solidOnly then
+        if solidOnly then -- hop over low things
             local _, _, root = body()
             local low = root.Position - Vector3.new(0, 1.6, 0)
             if wallRay(low, legs * 3.5) and not wallRay(root.Position + HOP, legs * 5) then hum.Jump = true end
@@ -1213,6 +1213,11 @@ UI:onUnload(function() for key in pairs(tags) do dropTag(key) end end)
 local walk = tabMove:addGroup("Walk Speed", true)
 local function moveAllowed() return not atBarbell() and (on.moveInMatch or inLobby()) end
 local speedOn, speed, gameSpeed, speedHum = false, 32, nil, nil
+local hubStart = os.clock()
+function plan.tellWaiting(what) -- say why nothing happens, but not for switches that come back from your saved settings
+    if moveAllowed() or os.clock() - hubStart < 5 then return end
+    UI:notify(what .. " is waiting", atBarbell() and "It starts when you leave the barbell." or "It only works in the lobby. In a match the server checks how you move. Speed and Fly in Matches Too, further down, turns it on there at your own risk.", "info", 8)
+end
 local function human()
     local char = LocalPlayer.Character
     local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -1223,9 +1228,10 @@ local function normalSpeed()
     if hum and hum == speedHum and gameSpeed and hum.WalkSpeed == speed then hum.WalkSpeed = gameSpeed end
     gameSpeed, speedHum = nil, nil
 end
-walk:addToggle("Walk Speed", "Gets you around the lobby faster.", false, function(v)
+walk:addToggle("Walk Speed", "Gets you around the lobby faster. Waits while you are in a match.", false, function(v)
     if not v then normalSpeed() end
     speedOn = v
+    if v then plan.tellWaiting("Walk Speed") end
 end, "speedOn")
 walk:addSlider("Speed", "Normal is 16.", 16, 100, speed, function(v)
     if speedHum and speedHum.WalkSpeed == speed then speedHum.WalkSpeed = v end
@@ -1278,9 +1284,9 @@ local function flyDirection(facing, hum)
     local dir = look * ahead + right * side + Vector3.yAxis * up
     return dir.Magnitude > 1 and dir.Unit or dir
 end
-air:addToggle("Fly", "WASD to steer, Space or E up, Ctrl or Q down.", false, function(on)
+air:addToggle("Fly", "WASD to steer, Space or E up, Ctrl or Q down. Waits while you are in a match.", false, function(on)
     flyOn = on
-    if not on then stopFlying() end
+    if on then plan.tellWaiting("Fly") else stopFlying() end
 end, "fly")
 air:addSlider("Fly Speed", "Studs per second. Walking is 16.", 10, 150, flySpeed, function(v) flySpeed = v end, { flag = "flySpeed", typeMax = 400 })
 UI:track(RunService.RenderStepped:Connect(function()
