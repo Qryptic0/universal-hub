@@ -53,7 +53,7 @@ end
 local UI = CoolGUI.new({
     title        = "GloryBound",
     subtitle     = "Training and combat",
-    version      = "v1.7",
+    version      = "v1.8",
     glyph        = "G",
     theme        = "obsidian",
     configFolder = "GloryBound",
@@ -437,6 +437,7 @@ local keepAway, legs = 30, nil
 toggle(archer, "Auto Archer", "Fights for you with a bow: keeps its distance, aims, shoots, dodges and uses your blessing. Walk yourself and it lets you.", "archer")
 archer:addSlider("Keep Distance", "How far it tries to stay from its target.", 15, 60, keepAway, function(v) keepAway = v end, { suffix = " studs", flag = "keepAway" })
 toggle(archer, "Circle Around Swarms", "With five or more beasts near you it runs wide circles through the arena, so they end up behind you instead of around you.", "swarm", true)
+toggle(archer, "Boss Tactics", "Against bosses it shoots fast instead of drawing the bow when your boons work per hit, and stands 38 studs away when you have Orion's Reach.", "bossy", true)
 toggle(archer, "Charged Shots", "Draws the bow fully when the target is far or two stand in a line. Quick shots up close.", "charge", true)
 toggle(archer, "Pick Boons", "Takes the best boon for a bow when the cards come up. You have 2 seconds to choose yourself.", "boons", true)
 toggle(archer, "Against Players Too", "Off: it waits in PvP. The game looks for players who are not really playing there, and others can report you.", "archerPvp")
@@ -681,6 +682,20 @@ local function nearest(root)
     end
     return best, bestFar or math.huge
 end
+local function hasBoon(...) -- the game keeps yours as "keen_edge:2,vulcans_brand:1"
+    local mineNow = "," .. tostring(mine("Boons") or "")
+    for _, id in ipairs({ ... }) do
+        if mineNow:find("," .. id .. ":", 1, true) then return true end
+    end
+    return false
+end
+local function bossFight(foe)
+    local model = on.bossy and foe and foe.kind ~= "player" and foe.model
+    return model and (model:GetAttribute("ObjectiveBoss") == true or model:GetAttribute("Category") == "Boss") or false
+end
+local function fastIsBetter(foe) -- burn, lightning and a quicker blessing count hits, not how hard they are
+    return bossFight(foe) and hasBoon("vulcans_brand", "jupiters_thunder", "hecates_torch")
+end
 local function blessingRange()
     if not archerOn() then return spellRange end
     local def = outside(Abilities.get, mine("AbilityEquipped"))
@@ -752,7 +767,7 @@ UI:track(RunService.Heartbeat:Connect(function()
             end
             if (wait.attack or 0) > 0 or os.clock() - (fight.hitAt or 0) < 0.08 then return end
             local _, close = nearest(root)
-            if archerOn() and on.charge and close > 10 and (far > 20 or inLine(root, foe)) then
+            if archerOn() and on.charge and not fastIsBetter(foe) and close > 10 and (far > 20 or inLine(root, foe)) then
                 fight.hitAt = os.clock()
                 return draw()
             end
@@ -860,6 +875,8 @@ local function chooseWay(root)
     local seen = wallRay(here, foe.root.Position - here) == nil
     if seen then route = nil else findRoute(here, foe.root.Position) end
     local round, much = wayRound(root)
+    local wish = keepAway
+    if bossFight(foe) and hasBoon("orions_reach") and blessingRange() >= 38 then wish = math.max(wish, 38) end -- its full 30% starts at 36 studs
     local best, bestScore
     for i = 0, 15 do
         local angle = i * math.pi / 8
@@ -873,7 +890,7 @@ local function chooseWay(root)
                 if far < 20 then score -= (20 - far) ^ 2 / 12 end
             end
             if round then score += way:Dot(round) * much end
-            score -= math.abs(flat(foe.root.Position - spot).Magnitude - keepAway) * 0.35
+            score -= math.abs(flat(foe.root.Position - spot).Magnitude - wish) * 0.35
             if seen then score += way:Dot(around) * 1.5 elseif route then score += way:Dot(flat(route - here).Unit) * 14 end
             if wallRay(spot, foe.root.Position - spot) then score -= 5 end
             if lastWay then score += way:Dot(lastWay) * 1.5 end
@@ -1148,7 +1165,7 @@ end)
 do
     local HttpService = game:GetService("HttpService")
     local FILE = "GloryBound/keep_playing.json" -- the hub starts again in every place, this is how it knows to go on
-    local KEEP = { "archer", "keepAway", "swarm", "charge", "boons", "stopRuns", "stopHours" }
+    local KEEP = { "archer", "keepAway", "swarm", "bossy", "charge", "boons", "stopRuns", "stopHours" }
     local canSave = type(env.writefile) == "function" and type(env.readfile) == "function" and type(env.isfile) == "function"
     if not canSave then againToggle.setEnabled(false) end
     local tally, written = { runs = 0, best = 0, last = 0, past = {} }, nil
