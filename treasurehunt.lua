@@ -35,7 +35,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Treasure Hunt",
     subtitle     = "Digs, sells and rebirths for you",
-    version      = "v1.7",
+    version      = "v1.8",
     glyph        = "T",
     theme        = "obsidian",
     configFolder = "TreasureHuntSimulator",
@@ -128,7 +128,7 @@ local function poll()
     me = now
     return true
 end
-UI:loop(0.6, poll)
+UI:loop(0.6, function() poll() end) -- not poll itself: a loop stops for good when it gets false back
 
 local function has(pass) return me and me.passes[pass] or false end
 local function worth() return (1 + 0.5 * me.rebirths) * (has("VIP") and 2 or 1) end -- what your rebirths and VIP multiply by
@@ -1155,13 +1155,19 @@ on.batch = 25
 do
     local warn
     local function tell()
-        warn.Text = on.batch > 25 and "Low frame rate: the game can get choppy while it opens this many. Go lower if it bothers you."
-            or "More at a time is faster, but lowers your frame rate while it opens. A crate goal uses 10 at most."
+        if on.skipSpin then
+            warn.Text = "More at a time is faster. A crate goal uses 10 at most."
+        elseif on.batch > 25 then
+            warn.Text = "Low frame rate: the game can get choppy while it opens this many. Go lower, or turn on Skip Opening Animation."
+        else
+            warn.Text = "Opening lowers your frame rate. Turn on Skip Opening Animation to avoid that."
+        end
     end
     crates:addSlider("Crates at a Time", "How many it buys and opens in one go.", 1, 100, on.batch, function(v)
         on.batch = math.clamp(math.floor(v), 1, 100)
         if warn then tell() end
     end, { step = 1, flag = "crateBatch" })
+    toggle(crates, "Skip Opening Animation", "While this hub opens crates. Twice as fast, and keeps your frame rate up.", "skipSpin", true, function() if warn then tell() end end)
     warn = crates:addBanner("", "warning")
     tell()
 end
@@ -1205,67 +1211,107 @@ if ready and Events:FindFirstChild("ReceiveOpenCrate") then
         lastPrize = tostring(prize)
     end))
 end
-local crateRest = 0
-UI:loop(0.5, function()
-    if not me then return end
-    local own = 0
-    for _, c in ipairs(CRATES) do own += tonumber(me.raw[c[2]]) or 0 end
-    crateInfo.setMany({ rubies = short(me.rubies), own = tostring(own), opened = tostring(opened) })
-    local aim, line, reached
-    if goal > 1 then aim, line, reached = nextGoal() end
-    if aim and on.buyCrates and me.rubies - aim.rubies < keep and (tonumber(me.raw[aim[2]]) or 0) == 0 then
-        line = line:gsub("Buying (.+)%.$", "Waiting for rubies for %1.")
-    elseif goal > 1 and not reached and not on.buyCrates then
-        line = line:gsub("Buying .+$", "Turn on Buy and Open to start.")
-    end
-    goalInfo.Text = line or "No goal. Buys the crate you picked."
-    if reached and on.buyCrates then
-        UI:setFlag("buyCrates", false)
-        UI:notify("Goal reached", goalNames[goal] .. ". Buy and Open is off now.", "success", 30)
-        return
-    end
-    if os.clock() < crateRest or not (on.buyCrates or on.openCrates) then return end
-    local open
-    local wanted = nil
-    if on.buyCrates then
-        if goal > 1 then wanted = aim else wanted = forSale[pick] end
-    end
-    if wanted and (tonumber(me.raw[wanted[2]]) or 0) > 0 then open = wanted end
-    local pays = 0 -- how many you can buy without going under what you keep
-    if wanted and not open then
-        poll() -- fresh numbers: a rebirth or a shovel may just have cost you something
-        if not on.buyCrates then return end
-        pays = math.floor(wanted.rubies and (me.rubies - keep) / wanted.rubies or (me.coins - keepCoins) / wanted.coins)
-        pays = math.min(pays, goal > 1 and math.min(10, on.batch) or on.batch) -- fewer for a goal, so little is left over when you reach it
-    end
-    if not open and pays > 0 then
-        local before = tonumber(me.raw[wanted[2]]) or 0
-        Events.BuyCrate:FireServer(wanted.obj, LocalPlayer.Name, pays)
-        if not waitFor(3, function() return (tonumber(me.raw[wanted[2]]) or 0) > before end) then crateRest = os.clock() + 20 end
-        return
-    end
-    if not open and on.openCrates then
-        for _, c in ipairs(CRATES) do
-            if c.obj and (tonumber(me.raw[c[2]]) or 0) > 0 then open = c break end
+do
+    local crateRest = 0
+    -- For every crate the game plays its animation and draws its whole menu again. Both only change
+    -- your own screen, so they rest while the hub opens crates, and the menu is drawn once per batch.
+    local calm = { list = {}, last = 0 }
+    do
+        local function handlers(event) -- the game's own, not ours
+            local found = {}
+            pcall(function()
+                for _, c in ipairs(getconnections(Events[event].OnClientEvent)) do
+                    local ok, src = pcall(function() return debug.info(c.Function, "s") end)
+                    if ok and tostring(src):find("ClientScripts.Main", 1, true) then table.insert(found, c) end
+                end
+            end)
+            return found
+        end
+        function calm.start() -- true when it worked
+            calm.stop()
+            if not on.skipSpin then return false end
+            local spin, menu = handlers("ReceiveOpenCrate"), handlers("UpdateStats")
+            for _, c in ipairs(spin) do if pcall(function() c:Disable() end) then table.insert(calm.list, c) end end
+            for _, c in ipairs(menu) do if pcall(function() c:Disable() end) then table.insert(calm.list, c) end end
+            calm.menu = menu
+            return #spin > 0 and #menu > 0 and #calm.list == #spin + #menu
+        end
+        function calm.draw()
+            for _, c in ipairs(calm.menu or {}) do pcall(function() c:Fire() end) end
+        end
+        function calm.stop()
+            for _, c in ipairs(calm.list) do pcall(function() c:Enable() end) end
+            table.clear(calm.list)
         end
     end
-    if not open then return end
-    local before = tonumber(me.raw[open[2]]) or 0
-    local flag = wanted and "buyCrates" or "openCrates"
-    local sentNow = 0
-    for _ = 1, math.min(before, on.batch) do -- one by one is all the server takes, but it keeps up with ten a second
-        if not (on[flag] and UI:isAlive()) then break end
-        Events.SendOpenCrate:FireServer(open.obj)
-        sentNow += 1
-        task.wait(0.1)
-    end
-    if sentNow == 0 then return end
-    if waitFor(3, function() return (tonumber(me.raw[open[2]]) or 0) <= before - sentNow end) then
-        UI:log(("Opened %dx %s"):format(sentNow, open.title), "success")
-    else
-        crateRest = os.clock() + 10
-    end
-end)
+    UI:onUnload(function() calm.stop() end) -- closing the hub gives the game its menu back
+    UI:loop(0.5, function()
+        if not me then return end
+        local own = 0
+        for _, c in ipairs(CRATES) do own += tonumber(me.raw[c[2]]) or 0 end
+        crateInfo.setMany({ rubies = short(me.rubies), own = tostring(own), opened = tostring(opened) })
+        local aim, line, reached
+        if goal > 1 then aim, line, reached = nextGoal() end
+        if aim and on.buyCrates and me.rubies - aim.rubies < keep and (tonumber(me.raw[aim[2]]) or 0) == 0 then
+            line = line:gsub("Buying (.+)%.$", "Waiting for rubies for %1.")
+        elseif goal > 1 and not reached and not on.buyCrates then
+            line = line:gsub("Buying .+$", "Turn on Buy and Open to start.")
+        end
+        goalInfo.Text = line or "No goal. Buys the crate you picked."
+        if reached and on.buyCrates then
+            UI:setFlag("buyCrates", false)
+            UI:notify("Goal reached", goalNames[goal] .. ". Buy and Open is off now.", "success", 30)
+            return
+        end
+        if #calm.list > 0 and os.clock() - calm.last > 1.5 then calm.stop() calm.draw() end
+        if os.clock() < crateRest or not (on.buyCrates or on.openCrates) then return end
+        local open
+        local wanted = nil
+        if on.buyCrates then
+            if goal > 1 then wanted = aim else wanted = forSale[pick] end
+        end
+        if wanted and (tonumber(me.raw[wanted[2]]) or 0) > 0 then open = wanted end
+        local pays = 0 -- how many you can buy without going under what you keep
+        if wanted and not open then
+            poll() -- fresh numbers: a rebirth or a shovel may just have cost you something
+            if not on.buyCrates then return end
+            pays = math.floor(wanted.rubies and (me.rubies - keep) / wanted.rubies or (me.coins - keepCoins) / wanted.coins)
+            pays = math.min(pays, goal > 1 and math.min(10, on.batch) or on.batch) -- fewer for a goal, so little is left over when you reach it
+        end
+        if not open and pays > 0 then
+            local before = tonumber(me.raw[wanted[2]]) or 0
+            Events.BuyCrate:FireServer(wanted.obj, LocalPlayer.Name, pays)
+            if not waitFor(3, function() return (tonumber(me.raw[wanted[2]]) or 0) > before end) then crateRest = os.clock() + 20 end
+            return
+        end
+        if not open and on.openCrates then
+            for _, c in ipairs(CRATES) do
+                if c.obj and (tonumber(me.raw[c[2]]) or 0) > 0 then open = c break end
+            end
+        end
+        if not open then return end
+        local before = tonumber(me.raw[open[2]]) or 0
+        local flag = wanted and "buyCrates" or "openCrates"
+        local sentNow, began = 0, os.clock()
+        local gap = calm.start() and 0.05 or 0.1
+        for _ = 1, math.min(before, on.batch) do -- one by one is all the server takes, but it keeps up with twenty a second
+            if not (on[flag] and UI:isAlive()) then break end
+            Events.SendOpenCrate:FireServer(open.obj)
+            sentNow += 1
+            repeat task.wait() until os.clock() - began >= sentNow * gap
+        end
+        calm.last = os.clock()
+        if sentNow == 0 then return end
+        local took = waitFor(3, function() return (tonumber(me.raw[open[2]]) or 0) <= before - sentNow end)
+        calm.last = os.clock()
+        if #calm.list > 0 then calm.draw() end
+        if took then
+            UI:log(("Opened %dx %s"):format(sentNow, open.title), "success")
+        else
+            crateRest = os.clock() + 10
+        end
+    end)
+end
 
 -- The game's own gift button: buys new crates and gives them to someone in this server
 do
@@ -1352,7 +1398,7 @@ do
             if gap < 6 then gaps, busySec = gaps + 1, busySec + gap end -- longer: it was switched off in between
         end
         local perMin = gaps >= 4 and busySec > 0 and gaps / busySec * 60 or nil
-        local open = perMin or 340 -- what was measured on a live server
+        local open = perMin or 800 -- what was measured on a live server
         local coins, rubies = perMinute(2), perMinute(3)
         sums.setMany({
             time = clock(os.clock() - begun), coins = short(earned), rubies = short(gems), chests = tostring(chestsOpened), crates = tostring(opened),
