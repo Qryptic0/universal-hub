@@ -21,7 +21,7 @@ local UI = CoolGUI.new({
     theme        = "obsidian",
     configFolder = "GameName", -- its own name: two hubs with the same one replace each other
 })
-local kit = loadstring(download("https://raw.githubusercontent.com/Qryptic0/universal-hub/main/kit.lua"))()(UI)
+local kit = loadstring(download("https://raw.githubusercontent.com/Qryptic0/yoki/main/kit.lua"))()(UI)
 
 local catMain, catWorld, catMisc = UI:addCategory("Main"), UI:addCategory("World"), UI:addCategory("Misc")
 local tabFarm = UI:addTab("Farm", catMain, { icon = "coin" })

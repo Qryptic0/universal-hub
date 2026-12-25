@@ -1,7 +1,7 @@
 -- Yoki: run this one script everywhere. It loads the right hub for the game you are in,
 -- and the default hub (universal.lua) in every other game.
 --
---   loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/universal-hub/main/hub.lua", true))()
+--   loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/yoki/main/hub.lua", true))()
 --
 -- The "true" matters: without it Roblox hands out the first copy it downloaded until you close the game, so you miss updates.
 
@@ -12,24 +12,24 @@
 local GAMES = {
     [767752328] = { name = "SPTS", url = "https://raw.githubusercontent.com/Qryptic0/spts-testing/main/spts_utility.lua",
         has = { "noclip", "zoom", "clickGo", "fullBright", "noFog", "lowGraphics", "fpsOn", "esp" } },
-    [10775510971] = { name = "Fish Evolve", url = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/fish_evolve.lua",
+    [10775510971] = { name = "Fish Evolve", url = "https://raw.githubusercontent.com/Qryptic0/yoki/main/fish_evolve.lua",
         has = { "fovOn" } },
-    [10768172922] = { name = "RoWorld [World PvP]", url = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/roworld.lua" },
-    [66654135] = { name = "Murder Mystery 2", url = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/murder_mystery_2.lua",
+    [10768172922] = { name = "RoWorld [World PvP]", url = "https://raw.githubusercontent.com/Qryptic0/yoki/main/roworld.lua" },
+    [66654135] = { name = "Murder Mystery 2", url = "https://raw.githubusercontent.com/Qryptic0/yoki/main/murder_mystery_2.lua",
         has = { "speedOn", "fly", "noclip", "esp" } },
-    [5497606909] = { name = "Call of Mini Zombies 2", url = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/call_of_mini_zombies_2.lua",
+    [5497606909] = { name = "Call of Mini Zombies 2", url = "https://raw.githubusercontent.com/Qryptic0/yoki/main/call_of_mini_zombies_2.lua",
         has = { "speedOn", "fovOn" } },
-    [10209534490] = { name = "Chicken Farm", url = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/chicken_farm.lua",
+    [10209534490] = { name = "Chicken Farm", url = "https://raw.githubusercontent.com/Qryptic0/yoki/main/chicken_farm.lua",
         has = { "speedOn" } },
-    [10768652372] = { name = "GloryBound", url = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/glorybound.lua",
+    [10768652372] = { name = "GloryBound", url = "https://raw.githubusercontent.com/Qryptic0/yoki/main/glorybound.lua",
         has = { "speedOn", "fly", "esp" } },
-    [540856839] = { name = "Treasure Hunt Simulator", url = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/treasurehunt.lua",
+    [540856839] = { name = "Treasure Hunt Simulator", url = "https://raw.githubusercontent.com/Qryptic0/yoki/main/treasurehunt.lua",
         has = { "speedOn", "fly" } },
-    [703124385] = { name = "Tower of Hell", url = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/tower_of_hell.lua",
+    [703124385] = { name = "Tower of Hell", url = "https://raw.githubusercontent.com/Qryptic0/yoki/main/tower_of_hell.lua",
         has = { "speedOn", "airJump", "fly", "noclip" } },
 }
-local HUB_URL = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/hub.lua"
-local DEFAULT = { name = "Yoki", url = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/universal.lua" }
+local HUB_URL = "https://raw.githubusercontent.com/Qryptic0/yoki/main/hub.lua"
+local DEFAULT = { name = "Yoki", url = "https://raw.githubusercontent.com/Qryptic0/yoki/main/universal.lua" }
 
 -- AutoExec and a queued teleport script can both start this in the same second
 local env = (type(getgenv) == "function" and getgenv()) or _G

@@ -3,13 +3,13 @@
 **No key, just yoink.** One script for every Roblox game. It loads the hub made for the game you are in, and a default hub everywhere else.
 
 ```lua
-loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/universal-hub/main/hub.lua", true))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/yoki/main/hub.lua", true))()
 ```
 
 For your executor's AutoExec folder, use this one. It also starts when GitHub is down, once the hub has worked one time:
 
 ```lua
-local ok, src = pcall(function() return game:HttpGet("https://raw.githubusercontent.com/Qryptic0/universal-hub/main/hub.lua", true) end)
+local ok, src = pcall(function() return game:HttpGet("https://raw.githubusercontent.com/Qryptic0/yoki/main/hub.lua", true) end)
 local run = ok and loadstring(src) or loadstring(readfile("UniversalHub_Backup/hub.lua"))
 run()
 ```

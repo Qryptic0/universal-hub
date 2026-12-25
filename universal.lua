@@ -4,7 +4,7 @@ local env = (type(getgenv) == "function" and getgenv()) or _G
 local shared = env._UniversalHub -- set by hub.lua, which keeps a copy of every download for when GitHub is down
 local function download(url) return shared and shared.get(url) or game:HttpGet(url, true) end
 local CoolGUI = loadstring(download("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.13/library.lua"))()
-local HUB_URL = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/hub.lua"
+local HUB_URL = "https://raw.githubusercontent.com/Qryptic0/yoki/main/hub.lua"
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -1149,7 +1149,7 @@ local function fileForHub() -- "Tower of Hell!" -> tower_of_hell.lua
     return (name ~= "" and name or "game_" .. game.GameId) .. ".lua"
 end
 local function lineForHub()
-    return ("[%d] = { name = %q, url = \"https://raw.githubusercontent.com/Qryptic0/universal-hub/main/%s\" },"):format(game.GameId, getGameName(), fileForHub())
+    return ("[%d] = { name = %q, url = \"https://raw.githubusercontent.com/Qryptic0/yoki/main/%s\" },"):format(game.GameId, getGameName(), fileForHub())
 end
 
 -- A sorted list with repeats counted, cut off at max lines
@@ -1277,15 +1277,15 @@ Build a Yoki hub for the Roblox game "{NAME}".
 {WISH}
 
 ## How to build it
-- Read this page first and follow it. It has the steps, the rules, ready-made parts and the tests: https://raw.githubusercontent.com/Qryptic0/universal-hub/main/AGENTS.md
+- Read this page first and follow it. It has the steps, the rules, ready-made parts and the tests: https://raw.githubusercontent.com/Qryptic0/yoki/main/AGENTS.md
 - Then read the one page about the library, not library.lua: https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.13/docs/AI_CHEATSHEET.md
-- Start from https://raw.githubusercontent.com/Qryptic0/universal-hub/main/template.lua and name the file {FILE}
+- Start from https://raw.githubusercontent.com/Qryptic0/yoki/main/template.lua and name the file {FILE}
 - If you can't open these links, tell me. Don't guess what is in them.
 - What a remote takes is only known where the notes have a recording. Compare its examples to see what changes each time. Don't guess the others: look them up in the game's scripts if you can, or tell me what to record.
 - Leave remotes for admins, developers and testers alone. Using them is the quickest way to get banned.
 
 ## When it works
-Add this line to GAMES in hub.lua of https://github.com/Qryptic0/universal-hub:
+Add this line to GAMES in hub.lua of https://github.com/Qryptic0/yoki:
 {LINE}
 If you can't change that repo yourself, give me the whole script in one file.
 

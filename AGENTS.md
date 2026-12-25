@@ -22,7 +22,7 @@ The hubs are long (up to 2,000 lines). Search in them, don't read them whole.
 3. Copy `template.lua` to `<game_name>.lua` (small letters, `_` between words). Fill in the comment at the top: how the game works and where you know it from.
 4. Add the game to `GAMES` in `hub.lua`, and a row to the table in `README.md`:
    ```lua
-   [123456] = { name = "Game Name", url = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/game_name.lua",
+   [123456] = { name = "Game Name", url = "https://raw.githubusercontent.com/Qryptic0/yoki/main/game_name.lua",
        has = { "speedOn", "fly" } },
    ```
    The number is the GameId, not the PlaceId. `has` lists the switches that the default hub must leave to this hub: `speedOn`, `fly`, `noclip`, `esp`, `airJump`, `fovOn`, `zoom`, `clickGo`, `fullBright`, `noFog`, `lowGraphics`, `fpsOn`. List `esp` when your hub shows players in any way.
@@ -47,7 +47,7 @@ No access to this repo? Then give the user the whole script in one file, and the
 ## The kit
 
 ```lua
-local kit = loadstring(download("https://raw.githubusercontent.com/Qryptic0/universal-hub/main/kit.lua"))()(UI) -- right after CoolGUI.new
+local kit = loadstring(download("https://raw.githubusercontent.com/Qryptic0/yoki/main/kit.lua"))()(UI) -- right after CoolGUI.new
 ```
 
 | Call | What it does |

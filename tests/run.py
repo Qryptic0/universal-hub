@@ -14,7 +14,7 @@ import concurrent.futures, glob, os, re, shutil, subprocess, sys, tempfile, urll
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 RAW = "https://raw.githubusercontent.com/Qryptic0/"
-OURS = RAW + "universal-hub/main/"
+OURS = RAW + "yoki/main/"
 NOT_HUBS = {"hub.lua", "kit.lua"}
 
 

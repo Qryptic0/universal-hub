@@ -1,13 +1,13 @@
 -- Yoki kit: the parts most game hubs need, so a new hub only holds what is special about its game.
 -- How to use it: AGENTS.md, "The kit". A full example: template.lua. Existing hubs may have their own copy of this code.
 --
---   local kit = loadstring(download("https://raw.githubusercontent.com/Qryptic0/universal-hub/main/kit.lua"))()(UI)
+--   local kit = loadstring(download("https://raw.githubusercontent.com/Qryptic0/yoki/main/kit.lua"))()(UI)
 --
 -- Every hub downloads the newest version of this file: only add to it, never change what a function takes or returns.
 
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local RAW = "https://raw.githubusercontent.com/Qryptic0/"
-local HUB_URL, DEFAULT_URL = RAW .. "universal-hub/main/hub.lua", RAW .. "universal-hub/main/universal.lua"
+local HUB_URL, DEFAULT_URL = RAW .. "yoki/main/hub.lua", RAW .. "yoki/main/universal.lua"
 local HOP_URL = RAW .. "cool-gui/refs/tags/v3.13/addons/serverhop.lua"
 
 local Players = game:GetService("Players")
