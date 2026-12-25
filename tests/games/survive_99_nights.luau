@@ -44,7 +44,7 @@ local events = make("Folder", "RemoteEvents", RS)
 for _, name in ipairs({ "ToolDamageObject", "RequestBagStoreItem", "RequestScrapItem", "CraftItem", "RequestPlaceStructure", "RequestConsumeItem", "RequestPlantItem", "KeyUsed", "RequestHotbarItem", "RequestEquipArmour" }) do
     make("RemoteFunction", name, events)
 end
-for _, name in ipairs({ "EquipItemHandle", "RequestStartDraggingItem", "StopDraggingItem", "RequestBagDropItem", "RequestBurnItem", "RequestCookItem", "RequestOpenItemChest", "RequestTakeDiamonds" }) do
+for _, name in ipairs({ "EquipItemHandle", "RequestStartDraggingItem", "StopDraggingItem", "RequestBagDropItem", "RequestBurnItem", "RequestCookItem", "RequestOpenItemChest", "RequestTakeDiamonds", "CreateLightning" }) do
     make("RemoteEvent", name, events)
 end
 
@@ -316,6 +316,21 @@ function GAME_TEST(UI, check)
     UI:setFlag("autoPlant", false)
     clean()
 
+    -- lightning
+    LP.Character:FindFirstChild("HumanoidRootPart").CFrame = at(5, 3, 0)
+    run(1.2)
+    local bolt = events:FindFirstChild("CreateLightning")
+    bolt.OnClientEvent:Fire(V(8, 50, 0), 3, false)
+    run(2)
+    check("lightning: waits until just before", me().Y < 10, me().Y)
+    run(.8)
+    check("lightning: out of the way when it hits", me().Y > 40, me().Y)
+    run(2)
+    check("lightning: back where you stood", me().Y < 10 and math.abs(me().X - 5) < 1, me().Y)
+    bolt.OnClientEvent:Fire(V(8, 50, 0), 1, true)
+    run(.8)
+    check("lightning: a rod caught it, stay", me().Y < 10, me().Y)
+
     -- the fortress
     local wood, scrap, tier = camp:GetAttribute("TotalWood"), camp:GetAttribute("TotalScrap"), list:GetAttribute("CraftingTableTier")
     attrs(camp, { TotalWood = 60, TotalScrap = 40 })
@@ -341,7 +356,7 @@ function GAME_TEST(UI, check)
     for i, spot in ipairs(seeds) do
         if spot.X < 0 and math.abs(spot.Z) < 4 and spot.X > -47 then wrong += 100 end
         if (G2(spot) < 43 or G2(spot) > 57) or spot.X > 0 and math.abs(spot.Z) < 6 then wrong += 1 end
-        for k = 1, i - 1 do if (seeds[k] - spot).Magnitude < 2.5 then wrong += 1 end end
+        for k = 1, i - 1 do if (seeds[k] - spot).Magnitude < 1 then wrong += 1 end end
     end
     check("the torch makes the zone wider", camp:GetAttribute("OuterZoneSize") == 80)
     check("all traps in the gate", traps == 8, traps)

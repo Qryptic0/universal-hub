@@ -25,7 +25,9 @@
 --     trees with a Strong Axe gives about 45 saplings a minute. They come up in the morning when they were
 --     planted 3 minutes before, also 1 stud apart.
 --   A Diamond lay in a Jungle chest and could be taken from 512 studs away. Day 50 gave 2 more.
--- Not tried live: cooking and Hunt.
+--   The wall around Santa's Sack: 162 spots instead of 150, and it bends around it.
+--   A storm: CreateLightning names the spot and the seconds until it hits (5.5). It hurts within 18 studs of the spot on the ground.
+-- Not tried live: cooking, Hunt, Dodge Lightning during a real strike, and whether a rod really catches one.
 -- Left alone on purpose: ForyxeAdmin_V3 and every other admin or test remote, revives and everything that costs Robux or Diamonds.
 
 local env = (type(getgenv) == "function" and getgenv()) or _G
@@ -41,7 +43,7 @@ local LocalPlayer = game:GetService("Players").LocalPlayer
 local UI = CoolGUI.new({
     title        = "Survive 99 Nights",
     subtitle     = "Yoki",
-    version      = "v1.2",
+    version      = "v1.3",
     glyph        = "9",
     theme        = "obsidian",
     configFolder = "Survive99Nights",
@@ -298,7 +300,7 @@ local JOBS = { "autoKill", "autoKids", "autoChop", "autoPlant", "autoFire", "aut
 local function on(flag) return UI:isAlive() and (kit.on[flag] or kit.on.route and table.find(JOBS, flag) ~= nil) == true end
 local function working()
     for _, flag in ipairs(JOBS) do if flag ~= "autoKill" and on(flag) then return true end end
-    return on("hunt") or on("fortress") or on("farm") or on("torches") or on("trapGate")
+    return on("hunt") or on("fortress") or on("farm") or on("torches") or on("trapGate") or on("rods")
 end
 
 -- === MOVING === only the planner moves you. It lets you float, so nothing can bite you and you can't fall
@@ -308,14 +310,42 @@ local function hurt(share)
     return not hum or hum.Health < hum.MaxHealth * share
 end
 local float = nil -- where the planner holds you
+local dodge = nil -- where a strike is about to hit you: { back = where you stood }
 UI:track(RunService.Heartbeat:Connect(function()
-    if not float then return end
+    local to = float or dodge and dodge.back
+    if not to then return end
     local _, _, root = kit.parts()
     if root then
-        root.CFrame = float
+        root.CFrame = dodge and to + Vector3.new(0, 60, 0) or to
         root.AssemblyLinearVelocity = Vector3.zero
     end
 end))
+-- Lightning tells where it hits 5.5 seconds before, and only hurts in a small circle on the ground. A strike that a rod caught is harmless
+local strikes, dodged = { all = 0, rods = 0 }, 0
+UI:loop(1, function() -- the remote may come later than the hub
+    if strikes.on then task.wait(10) return end
+    local bolt = remote("CreateLightning")
+    if not bolt then return end
+    strikes.on = true
+    UI:track(bolt.OnClientEvent:Connect(function(at, delay, caught)
+        if typeof(at) ~= "Vector3" then return end
+        strikes.all += 1
+        if caught then strikes.rods += 1 return end
+        task.wait(math.max(0, (tonumber(delay) or 5) - 0.6))
+        local _, _, root = kit.parts()
+        if not (UI:isAlive() and kit.on.dodge and root) or dodge or flat(root.Position - at).Magnitude > 30 then return end
+        local mine = { back = root.CFrame }
+        dodge = mine
+        dodged += 1
+        UI:log("Lifted you out of the way of lightning.", "info")
+        task.wait(1.6)
+        dodge = nil
+        if not float and UI:isAlive() then
+            root.CFrame = mine.back
+            root.AssemblyLinearVelocity = Vector3.zero
+        end
+    end))
+end)
 local function go(to) -- and a moment for the server to notice
     float = CFrame.new(to)
     task.wait(0.35)
@@ -692,9 +722,9 @@ end
 -- === FORTRESS === everything here was measured live: saplings may stand 1 stud apart, grow over one night into a tree with a
 -- trunk of 2 studs (a cultist is 2 wide) and can be planted from afar. 20 farm plots fit on one spot. A torch makes the safe
 -- zone 10 studs wider. Bear traps need their own spot each
-local F = { layers = 2, extra = 4, torches = 5, plots = 20 }
+local F = { layers = 2, extra = 4, torches = 5, plots = 20, rods = 2 }
 local GAP, GATE = 3, 7 -- studs between two trees, and half the width of the gate
-local BUILD = { { "farm", "Farm Plot" }, { "torches", "Torch" }, { "trapGate", "Bear Trap" } }
+local BUILD = { { "farm", "Farm Plot" }, { "torches", "Torch" }, { "trapGate", "Bear Trap" }, { "rods", "Lightning Rod" } }
 local planted = env._n99wall -- a new sapling can't be seen until the morning, so it is remembered, also when the hub starts again
 if not planted or planted.job ~= game.JobId then planted = { job = game.JobId } end
 env._n99wall = planted
@@ -713,6 +743,7 @@ function F.built(name)
 end
 function F.wants(name)
     if name == "Farm Plot" then return F.plots end
+    if name == "Lightning Rod" then return F.rods end
     return name == "Torch" and F.torches or 8
 end
 function F.can(name) -- whether the bench is good enough
@@ -730,74 +761,106 @@ P.extra = function()
     end
     return wood, scrap
 end
-local wallAt = setmetatable({}, { __mode = "k" }) -- where a tree stands, so it is only looked up once
-G.keep = function(tree)
-    if not on("fortress") then return false end
-    if not wallAt[tree] then wallAt[tree] = G.away(G.pos(tree) or Vector3.new(1e5, 0, 0)) end
-    local radius = F.radius()
-    return wallAt[tree] > radius - 2 and wallAt[tree] < radius + F.layers * GAP + 13
+local wallLook
+function F.free(at) -- the ground when a tree can stand there: grass, and no path or building on it
+    local map = G.at("Map")
+    local look = {}
+    for _, name in ipairs({ "Ground", "Snow", "Landmarks", "Water" }) do table.insert(look, map and map:FindFirstChild(name)) end
+    wallLook = wallLook or RaycastParams.new()
+    wallLook.FilterType, wallLook.FilterDescendantsInstances = Enum.RaycastFilterType.Include, look
+    local hit = workspace:Raycast(at + Vector3.new(0, 50, 0), Vector3.new(0, -120, 0), wallLook)
+    return hit and hit.Instance.Name == "Grass" and hit.Position or nil
 end
-
-local spots, spotsFor = {}, nil
+local function line(radius) -- a closed line around the camp that bends around whatever is in the way
+    local home, points = G.home(), {}
+    local n = math.ceil(2 * math.pi * radius / 1.5)
+    local far = {}
+    for i = 0, n - 1 do
+        local a = i * 2 * math.pi / n
+        local way = Vector3.new(math.cos(a), 0, math.sin(a))
+        for out = 0, 36, 1.5 do
+            if F.free(home + way * (radius + out)) then far[i] = out break end
+        end
+        far[i] = far[i] or 0 -- nothing but water or rock: leave it, it is a wall of its own or it stays open
+        if i % 40 == 39 then task.wait() end
+    end
+    for i = 0, n - 1 do
+        local a, b = i * 2 * math.pi / n, (i + 1) * 2 * math.pi / n
+        local from, to = far[i], far[(i + 1) % n]
+        local side = from <= to and a or b -- the step out or in goes along the side where nothing stands
+        table.insert(points, Vector3.new(math.cos(a), 0, math.sin(a)) * (radius + from))
+        if math.abs(from - to) > 1.5 then
+            table.insert(points, Vector3.new(math.cos(side), 0, math.sin(side)) * (radius + (side == a and to or from)))
+        end
+    end
+    return points
+end
+local spots, spotsFor, spotAt = {}, nil, {}
+local function cell(at) return math.floor(at.X) .. "/" .. math.floor(at.Z) end
 function F.spots() -- one place per tree, the inner layer first
     local radius = F.radius()
     local key = ("%d %d %s"):format(radius, F.layers, tostring(on("trapGate")))
     if key == spotsFor then return spots end
-    spots, spotsFor = {}, key
+    local list, where = {}, {}
     for layer = 0, F.layers - 1 do
-        local r = radius + layer * GAP
-        local n = math.ceil(2 * math.pi * r / GAP)
-        for i = 0, n - 1 do
-            local a = (i + layer % 2 / 2) * 2 * math.pi / n -- every second layer stands in front of the gaps
-            local at = Vector3.new(math.cos(a) * r, 0, math.sin(a) * r)
-            if not (on("trapGate") and at.X > 0 and math.abs(at.Z) < GATE) then
-                table.insert(spots, { key = ("%.0f/%.0f"):format(at.X * 2, at.Z * 2), at = at })
+        local points = line(radius + layer * GAP)
+        local left = layer % 2 * GAP / 2 -- every second layer stands in front of the gaps
+        for i, p in ipairs(points) do
+            local step = points[i % #points + 1] - p
+            local long = step.Magnitude
+            while left <= long and long > 0 do
+                local at = p + step * (left / long)
+                if not (on("trapGate") and at.X > 0 and math.abs(at.Z) < GATE) then
+                    local spot = { key = ("%.0f/%.0f"):format(at.X * 2, at.Z * 2), at = at, layer = layer }
+                    table.insert(list, spot)
+                    for x = -1, 1 do for z = -1, 1 do
+                        local c = cell(at + Vector3.new(x, 0, z))
+                        where[c] = where[c] or {}
+                        table.insert(where[c], spot)
+                    end end
+                end
+                left += GAP
             end
+            left -= long
         end
     end
+    spots, spotsFor, spotAt = list, key, where
     return spots
 end
-local wallLook
-function F.ground(spot) -- where the sapling really goes. Around paths and buildings when something stands in the way
-    local map = G.at("Map")
-    local look = {}
-    for _, name in ipairs({ "Ground", "Snow", "Landmarks" }) do table.insert(look, map and map:FindFirstChild(name)) end
-    wallLook = wallLook or RaycastParams.new()
-    wallLook.FilterType, wallLook.FilterDescendantsInstances = Enum.RaycastFilterType.Include, look
-    for out = 0, 12, 2 do
-        local at = G.home() + spot.at + spot.at.Unit * out
-        local hit = workspace:Raycast(at + Vector3.new(0, 50, 0), Vector3.new(0, -120, 0), wallLook)
-        if hit and hit.Instance.Name == "Grass" then
-            spot.at = flat(at - G.home())
-            return hit.Position
-        end
-    end
-    return nil
+local wallAt = setmetatable({}, { __mode = "k" }) -- where a tree stands, so it is only looked up once
+local function wallSpots(tree)
+    if not wallAt[tree] then wallAt[tree] = cell(flat((G.pos(tree) or Vector3.new(1e5, 0, 0)) - G.home())) end
+    return spotAt[wallAt[tree]]
 end
-local missing, standing, growing, blocked, lookedAt = {}, 0, 0, 0, -9
+G.keep = function(tree) return on("fortress") and wallSpots(tree) ~= nil end
+local lastMorning, sunrise = nil, os.clock()
+local missing, standing, growing, blocked, holes, lookedAt = {}, 0, 0, 0, 0, -9
 function F.look(now) -- which trees are missing. Not more than once in 2 seconds, it is a lot of trees
     if not now and os.clock() - lookedAt < 2 then return missing end
     lookedAt = os.clock()
-    local taken, radius = {}, F.radius()
+    local all, taken = F.spots(), {}
     for _, tree in ipairs(G.list("Map.Foliage")) do
-        if tree:GetAttribute("Resource") == "Tree" and G.keep(tree) then
-            local at = flat(G.pos(tree) - G.home())
-            for x = -1, 1 do for z = -1, 1 do taken[math.floor(at.X) + x .. "/" .. math.floor(at.Z) + z] = true end end
+        if tree:GetAttribute("Resource") == "Tree" then
+            for _, spot in ipairs(wallSpots(tree) or {}) do taken[spot] = true end
         end
     end
-    missing, standing, growing, blocked = {}, 0, 0, 0
+    local list, up, soon, no, open = {}, 0, 0, 0, 0
     local morning = workspace:GetAttribute("RealDayCounter") or G.day()
-    for _, spot in ipairs(F.spots()) do
-        if taken[math.floor(spot.at.X) .. "/" .. math.floor(spot.at.Z)] then
-            standing += 1
-        elseif (planted[spot.key] or -9) >= morning - 1 then
-            growing += 1 -- planted late in the day it takes a second night
-        elseif skipped(spot.key) then
-            blocked += 1
+    for _, spot in ipairs(all) do
+        if taken[spot] then
+            up += 1
         else
-            table.insert(missing, spot)
+            if spot.layer == 0 then open += 1 end
+            if (planted[spot.key] or -9) >= morning - 1 then
+                soon += 1 -- planted late in the day it takes a second night
+            elseif skipped(spot.key) then
+                no += 1
+            else
+                table.insert(list, spot)
+            end
         end
     end
+    missing, standing, growing, blocked, holes = list, up, soon, no, open
     return missing
 end
 function F.waits() -- why the wall can't be planted yet, or nil
@@ -812,7 +875,7 @@ function F.saplings()
     end
     return list
 end
-function F.needsSaplings() return on("fortress") and not F.waits() and #F.look() > 0 and #F.saplings() == 0 end
+function F.needsSaplings() return on("fortress") and os.clock() - sunrise > 6 and not F.waits() and #F.look() > 0 and #F.saplings() == 0 end
 function F.needsWood()
     if not (on("farm") or on("torches") or on("trapGate")) then return false end
     local wood, lying = P.stillNeeded(on("autoCraft")), 0
@@ -834,14 +897,15 @@ function F.place(name) -- where the next one goes, and what to remember when the
         end
         return nil
     end
-    local room, near = name == "Torch" and 5 or 11, {}
+    local small = name ~= "Farm Plot"
+    local room, near = small and 5 or 11, {}
     for _, path in ipairs({ "Structures", "Map.Campground", "Map.Foliage" }) do
         for _, obj in ipairs(G.list(path)) do
             local at = G.pos(obj)
             if at and G.away(at) > 3 and G.away(at) < 50 then table.insert(near, at) end
         end
     end
-    for _, radius in ipairs(name == "Torch" and { 36, 31, 21 } or { 33, 28, 23 }) do
+    for _, radius in ipairs(name == "Torch" and { 36, 31, 21 } or small and { 14, 18, 23 } or { 33, 28, 23 }) do
         for i = 0, 19 do
             local a, key = i * math.pi / 10 + 0.15, name .. radius .. "/" .. i
             local at = G.home() + Vector3.new(math.cos(a) * radius, 0, math.sin(a) * radius)
@@ -865,7 +929,7 @@ function J.build() -- farm plots, torches and traps
                     giveUp(name, 60)
                     return false
                 end
-                say(("Placing %s %d of %d"):format(name, have + 1, want), name == "Farm Plot" and "All of them on the same spot. Each grows 6 carrots every two nights." or name == "Torch" and "Each one makes the safe zone 10 studs wider." or "They hold whoever comes through the gate.")
+                say(("Placing %s %d of %d"):format(name, have + 1, want), name == "Farm Plot" and "All of them on the same spot. Each grows 6 carrots every two nights." or name == "Torch" and "Each one makes the safe zone 10 studs wider." or name == "Lightning Rod" and "It catches the lightning, so it doesn't hurt you." or "They hold whoever comes through the gate.")
                 go(name == "Bear Trap" and mayLeave() and G.home() + Vector3.new(F.radius() - 12, 25, 0) or G.home() + (G.night() and HIGH or LOW))
                 if G.yes(put(tool, spot)) then
                     local from = os.clock()
@@ -899,6 +963,8 @@ function J.build() -- farm plots, torches and traps
 end
 function J.wall()
     if not on("fortress") or F.waits() then return false end
+    if lastMorning ~= workspace:GetAttribute("RealDayCounter") then lastMorning, sunrise = workspace:GetAttribute("RealDayCounter"), os.clock() end
+    if os.clock() - sunrise < 5 then return false end -- the new trees come up a moment after the day starts
     local gaps, saplings = F.look(true), F.saplings()
     local n = math.min(#gaps, #saplings, 8)
     if n == 0 then return false end
@@ -908,8 +974,11 @@ function J.wall()
         task.spawn(function()
             pcall(function()
                 local gap, item = gaps[i], saplings[i]
-                local spot = F.ground(gap)
-                if not spot then giveUp(gap.key, 60) return end -- nowhere to plant, or not loaded yet
+                local spot = F.free(G.home() + gap.at)
+                for _, try in ipairs(spot and {} or { 1, -1, 2, -2 }) do -- one step out or in is still close enough
+                    spot = spot or F.free(G.home() + gap.at + gap.at.Unit * try)
+                end
+                if not spot then giveUp(gap.key, 120) return end -- a rock or water
                 if G.yes(W.pull(item, spot + Vector3.new(0, 3, 0), function() return G.ask("RequestPlantItem", item, spot) end)) then
                     planted[gap.key] = morning
                 else
@@ -1148,7 +1217,7 @@ function J.hunt()
     return false
 end
 function J.fire() return on("autoFire") and W.burn() end
-function J.bench() return (on("autoCraft") or on("farm") or on("torches") or on("trapGate")) and W.toBench() end
+function J.bench() return (on("autoCraft") or on("farm") or on("torches") or on("trapGate") or on("rods")) and W.toBench() end
 J.cook = W.cook
 
 local STEPS = { "heal", "bring", "eat", "craft", "chests", "bench", "fire", "kids", "cook", "build", "wall", "plant", "chop", "hunt" }
@@ -1231,13 +1300,17 @@ kit.toggle(groupWork, "Beds and Benches", "Pulls wood and scrap from the whole m
 local groupLife = tabCamp:addGroup("Staying Alive", true)
 kit.toggle(groupLife, "Eat and Cook", "Eats when you get hungry and cooks meat.", "autoEat", false)
 kit.toggle(groupLife, "Open Chests", "Opens every chest without going there and takes better axes, swords, sacks and armour. The game throws your old one away.", "autoChests", false)
+kit.toggle(groupLife, "Dodge Lightning", "Lightning shows where it hits 5 seconds before. This lifts you out of the way for a moment and puts you back.", "dodge", true)
+local rodRow = kit.toggle(groupLife, "Lightning Rods", "Makes lightning rods and places them at the camp. They catch the lightning and make it harmless. Needs Crafting Bench 3 and 8 scrap each.", "rods", false)
+UI:foldUnder(rodRow, groupLife:addSlider("Rods", "One more helps when the camp is big.", 1, 5, F.rods, function(v) F.rods = v end, { flag = "rodCount" }))
+local boltInfo = groupLife:addLabel("Lightning: none so far")
 tabCamp:addGroup("Go To", true):addButton("Campfire", "Takes you home.", "Go", function()
     kit.moveTo(CFrame.new(G.home() + LOW))
 end, "accent")
 
 -- === FORTRESS ===
 local groupWall = tabFort:addGroup("Tree Wall", true)
-local wallRow = kit.toggle(groupWall, "Tree Wall", "Chops big trees for saplings and plants them side by side around the safe zone. They grow over one or two nights. You get out by flying, or through the Trap Gate.", "fortress", false)
+local wallRow = kit.toggle(groupWall, "Tree Wall", "Chops big trees for saplings and plants them side by side around the safe zone. The wall bends around paths and buildings. They grow over one or two nights. You get out by flying, or through the Trap Gate.", "fortress", false)
 UI:foldUnder(wallRow, groupWall:addSlider("Layers", "Every layer stands in front of the gaps of the last one.", 1, 5, F.layers, function(v) F.layers = v end, { flag = "wallLayers" }))
 UI:foldUnder(wallRow, groupWall:addSlider("Distance", "In studs, from the edge of the safe zone to the wall.", 0, 30, F.extra, function(v) F.extra = v end, { flag = "wallExtra" }))
 local wallInfo = groupWall:addLabel("Wall: -")
@@ -1252,10 +1325,11 @@ UI:loop(1, function()
     local all = #F.spots()
     if on("fortress") then
         F.look()
-        wallInfo.Text = (("Wall: %d of %d trees, %d growing, %d studs from the fire%s"):format(standing, all, growing, F.radius(), blocked > 0 and (". " .. blocked .. " spots were refused, they get another try") or ""))
+        wallInfo.Text = (("Wall: %d of %d trees, %d growing, %d studs from the fire%s"):format(standing, all, growing, F.radius(), holes == 0 and ". The ring is closed" or blocked > 0 and (". Nothing grows on " .. blocked .. " spots") or ""))
     else
         wallInfo.Text = (("Wall: %d trees, %d studs from the fire"):format(all, F.radius()))
     end
+    if strikes.all > 0 then boltInfo.Text = ("Lightning: %d strikes, %d caught by rods, %d dodged"):format(strikes.all, strikes.rods, dodged) end
     farmInfo.Text = (("Plots: %d of %d"):format(#F.built("Farm Plot"), F.plots))
 end)
 
