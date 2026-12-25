@@ -12,7 +12,10 @@
 --   MapName, next to the tag, is gone again later in the round.
 --   The map is a Model in workspace.Structure. Tornado, lava and so on are put next to it, straight in workspace.Structure
 --     or in a Folder there (falling meteors).
---   Everything here only moves your own character. It listens to Remotes.Round and never sends anything.
+--   The RedApple tool (sold by the game) heals 15, one second after a click, and only if you still hold it by then. The server
+--     allows a bite every 7.7 seconds: clicking faster or taking the apple out again does not help (tried live). It does nothing at
+--     full health, but a bite just below it goes over the top, up to 115. The tool's Event says "EatAnim" when a bite is accepted.
+--   Everything here only moves your own character and eats the apple. It listens to Remotes.Round and never sends anything.
 -- Left alone on purpose: Remotes.Server, Sandbox and Lab (private server owners and the game's lab), and the weather machine (Robux).
 
 local env = (type(getgenv) == "function" and getgenv()) or _G
@@ -26,7 +29,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Natural Disaster Survival",
     subtitle     = "Yoki",
-    version      = "v1.0",
+    version      = "v1.1",
     glyph        = "N",
     theme        = "obsidian",
     configFolder = "NaturalDisasterSurvival",
@@ -289,6 +292,52 @@ group:addButtonRow("Go There Now", "Once, without Auto Survive.", {
         kit.moveTo(back)
     end },
 })
+
+-- === APPLE ===
+local BITE, AGAIN = 1, 7.7 -- seconds from the click until it heals, and between two bites
+local lastBite, eating = -math.huge, false
+local function eat()
+    local char, hum = kit.parts()
+    if eating or not hum or hum.Health >= hum.MaxHealth or os.clock() - lastBite < AGAIN then return end
+    local bag = LocalPlayer:FindFirstChild("Backpack")
+    local apple = char:FindFirstChild("RedApple") or bag and bag:FindFirstChild("RedApple")
+    local event = apple and apple:FindFirstChild("Event")
+    if not event then return end
+    eating = true
+    local before = char:FindFirstChildOfClass("Tool") -- what you were holding
+    local started
+    local con = event.OnClientEvent:Connect(function(what) if what == "EatAnim" then started = started or os.clock() end end)
+    local function usable() return UI:isAlive() and kit.on.autoHeal and hum.Health > 0 and apple.Parent == char end
+    pcall(function()
+        if apple.Parent ~= char then hum:EquipTool(apple) end
+        local from = os.clock()
+        while not started and usable() and os.clock() - from < 1.5 do
+            apple:Activate()
+            task.wait(0.1)
+        end
+        if started then
+            lastBite = started
+            while usable() and os.clock() - started < BITE + 0.15 do task.wait(0.05) end
+        else
+            lastBite = os.clock() - AGAIN + 1 -- eaten just before the hub started, or by you: try again in a second
+        end
+    end)
+    con:Disconnect()
+    if before ~= apple and apple.Parent == char then
+        if before and bag and before.Parent == bag then hum:EquipTool(before) else hum:UnequipTools() end
+    end
+    eating = false
+end
+local heal = tabSurvive:addGroup("Heal", true)
+kit.toggle(heal, "Auto Heal", "Eats your apple as soon as you are hurt: 15 health every 8 seconds, the most the game allows. You need the Red Apple.",
+    "autoHeal", false, function(on)
+        if not on then return end
+        local char, bag = LocalPlayer.Character, LocalPlayer:FindFirstChild("Backpack")
+        if not (char and char:FindFirstChild("RedApple") or bag and bag:FindFirstChild("RedApple")) then
+            UI:notify("No apple", "You need the game's Red Apple in your backpack for this.", "warning")
+        end
+    end)
+kit.auto("autoHeal", 0.1, eat)
 
 -- === DISASTER ===
 local info = tabSurvive:addGroup("This Round", true)

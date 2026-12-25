@@ -181,6 +181,46 @@ function GAME_TEST(UI, check)
     UI:setFlag("showDanger", false)
     run(.5)
     check("marks are gone again", not shown("Tornado\n"))
+    -- the apple, with the server's rules
+    local hum = LP.Character:FindFirstChildOfClass("Humanoid")
+    local bag = LP:FindFirstChild("Backpack") or make("Backpack", "Backpack", LP)
+    local other = make("Tool", "Compass", LP.Character)
+    local apple = make("Tool", "RedApple", bag)
+    local bite = make("RemoteEvent", "Event", apple)
+    local ready, bites, clicks = 0, 0, 0
+    function M:EquipTool(tool)
+        for _, t in ipairs(self.Parent:GetChildren()) do if t.ClassName == "Tool" then t.Parent = bag end end
+        tool.Parent = self.Parent
+    end
+    function M:UnequipTools() for _, t in ipairs(self.Parent:GetChildren()) do if t.ClassName == "Tool" then t.Parent = bag end end end
+    function M:Activate()
+        clicks += 1
+        if self ~= apple or apple.Parent ~= LP.Character or os.clock() < ready then return end
+        ready = os.clock() + 7.6
+        fromServer(bite, "EatAnim")
+        task.delay(1, function() if apple.Parent == LP.Character and hum.Health < 100 then hum.Health += 15 bites += 1 end end)
+    end
+    hum.Health = 100
+    UI:setFlag("autoHeal", true)
+    run(3)
+    check("full health: does not eat", clicks == 0, clicks)
+    hum.Health = 60
+    run(1.5)
+    check("hurt: eats", hum.Health == 75, hum.Health)
+    check("gives back what you held", other.Parent == LP.Character and apple.Parent == bag)
+    run(16)
+    check("every bite the server allows, none wasted", bites == 3 and hum.Health == 105, bites .. " bites, health " .. hum.Health)
+    local n = clicks
+    run(10)
+    check("stops at full health", clicks == n)
+    UI:setFlag("autoHeal", false)
+    hum.Health = 50
+    run(9)
+    check("off: does not eat", hum.Health == 50, hum.Health)
+    hum.Health = 100
+    apple:Destroy()
+    other:Destroy()
+
     local sent = #SENT
     spawnChar(LP, 0)
     me().CFrame = CFrame.new(-280, 180, 341)
