@@ -21,8 +21,9 @@ function M:RequestStreamAroundAsync() end
 
 attrs(workspace, { State = "Day", SecondsLeft = 170, StoryDayCounter = 1, Progress = 1, MapRange = 145 })
 local map = make("Folder", "Map", workspace)
-local ground = make("Part", "Ground", map, { CFrame = at(0, 0, 0) })
-function M:Raycast(from) return { Position = V(from.X, 0, from.Z), Instance = ground } end
+local ground = make("Folder", "Ground", map)
+local grass, path = make("Part", "Grass", ground, { CFrame = at(0, 0, 0) }), make("Part", "Path", ground, { CFrame = at(0, 0, 0) })
+function M:Raycast(from) return { Position = V(from.X, 0, from.Z), Instance = (from.X < 0 and math.abs(from.Z) < 4 and from.X > -47) and path or grass } end -- a path on one side
 local camp = attrs(make("Folder", "Campground", map), { TotalWood = 0, TotalScrap = 0, TotalGems = 0 })
 local fire = thing("MainFire", camp, at(0, 1, 0), { FuelRemaining = 0, FuelTarget = 75 })
 local bench = thing("CraftingBench", camp, at(20, 1, 0), {}, "CraftingBench")
@@ -32,7 +33,7 @@ local marks = make("Folder", "Landmarks", map)
 attrs(make("Folder", "MissingKids", map), { DinoKid = V(120, 0, 0), KoalaKid = V(0, 0, -1160) })
 
 local list = attrs(make("Folder", "Crafting Table", RS), { CraftingTableTier = 1 })
-for name, p in pairs({ ["Old Bed"] = { 20 }, ["Crafting Bench 2"] = { 5, 1 }, ["Regular Bed"] = { 0, 5, 0, 2 }, ["Giant Bed"] = { 20, 30, 1, 4 } }) do
+for name, p in pairs({ ["Old Bed"] = { 20 }, ["Crafting Bench 2"] = { 5, 1 }, ["Regular Bed"] = { 0, 5, 0, 2 }, ["Giant Bed"] = { 20, 30, 1, 4 }, ["Farm Plot"] = { 10, nil, nil, 2 }, ["Bear Trap"] = { 0, 3, nil, 2 }, Torch = { 6, 6, nil, 3 } }) do
     attrs(make("Folder", name, list), { WoodPrice = p[1] > 0 and p[1] or nil, ScrapPrice = p[2], GemPrice = p[3], Tier = p[4] or 1 })
 end
 
@@ -43,7 +44,7 @@ local events = make("Folder", "RemoteEvents", RS)
 for _, name in ipairs({ "ToolDamageObject", "RequestBagStoreItem", "RequestScrapItem", "CraftItem", "RequestPlaceStructure", "RequestConsumeItem", "RequestPlantItem", "KeyUsed", "RequestHotbarItem", "RequestEquipArmour" }) do
     make("RemoteFunction", name, events)
 end
-for _, name in ipairs({ "EquipItemHandle", "RequestStartDraggingItem", "StopDraggingItem", "RequestBagDropItem", "RequestBurnItem", "RequestCookItem", "RequestOpenItemChest" }) do
+for _, name in ipairs({ "EquipItemHandle", "RequestStartDraggingItem", "StopDraggingItem", "RequestBagDropItem", "RequestBurnItem", "RequestCookItem", "RequestOpenItemChest", "RequestTakeDiamonds" }) do
     make("RemoteEvent", name, events)
 end
 
@@ -128,7 +129,7 @@ function SERVER.CraftItem(name)
     for price, total in pairs({ WoodPrice = "TotalWood", ScrapPrice = "TotalScrap", GemPrice = "TotalGems" }) do
         camp:SetAttribute(total, camp:GetAttribute(total) - (e:GetAttribute(price) or 0))
     end
-    e:SetAttribute("SoldOut", true)
+    if name:find("Be[dn]") then e:SetAttribute("SoldOut", true) end
     if name:find("Bench") then list:SetAttribute("CraftingTableTier", 2)
     else attrs(make("Model", name, inv), { ToolName = "Blueprint", StructureName = "Gingerbread " .. name }) end
     return { Success = true }
@@ -136,9 +137,14 @@ end
 local placed = {}
 function SERVER.RequestPlaceStructure(tool, where, turn)
     local away = where.Position.Magnitude
-    if away < 8 or away > 32 or not turn then return { Success = false } end
+    local name = tool:GetAttribute("StructureName"):gsub("Gingerbread ", "")
+    if away < 8 or away > 32 and name:find("Bed") or not turn then return { Success = false } end
+    for _, other in ipairs(workspace:FindFirstChild("Structures"):GetChildren()) do -- only farm plots fit inside each other
+        if name ~= "Farm Plot" and (other:GetPivot().Position - where.Position).Magnitude < 3 then return { Success = false } end
+    end
     table.insert(placed, where.Position)
-    thing(tool:GetAttribute("StructureName"), workspace:FindFirstChild("Structures"), where.CFrame)
+    attrs(thing(tool:GetAttribute("StructureName"), workspace:FindFirstChild("Structures"), where.CFrame), { CraftedFrom = name, TrapSet = name == "Bear Trap" or nil })
+    if name == "Torch" then camp:SetAttribute("OuterZoneSize", (camp:GetAttribute("OuterZoneSize") or 70) + 10) end
     tool:Destroy()
     return { Success = true }
 end
@@ -148,10 +154,11 @@ function SERVER.RequestConsumeItem(item)
     return { Success = true }
 end
 local function G2(p) return math.sqrt(p.X ^ 2 + p.Z ^ 2) end
-local plantedAt
+local plantedAt, seeds = nil, {}
 function SERVER.RequestPlantItem(item, spot)
     if spot.Magnitude < 40 or spot.Magnitude > 80 then return { Success = false } end
     plantedAt = spot
+    table.insert(seeds, spot)
     item:Destroy()
     return { Success = true }
 end
@@ -162,6 +169,11 @@ function SERVER.KeyUsed(key, door)
     return { Success = true }
 end
 local opened = 0
+function SERVER.RequestTakeDiamonds(item)
+    if not beside(item, LP.Character) then return end
+    LP:SetAttribute("Diamonds", (LP:GetAttribute("Diamonds") or 0) + item:GetAttribute("Diamonds"))
+    item:Destroy()
+end
 function SERVER.RequestOpenItemChest(chest)
     opened += 1
     chest:SetAttribute("77Opened", true)
@@ -293,12 +305,58 @@ function GAME_TEST(UI, check)
     run(6)
     check("opens a far chest once", opened == 1, opened)
     check("takes only the better axe", #took == 1 and took[1] == "Good Axe", table.concat(took, ","))
+    thing("Diamond", items, at(200, 1, 0), { Diamonds = 1 })
+    run(6)
+    check("takes a loose Diamond", LP:GetAttribute("Diamonds") == 1, LP:GetAttribute("Diamonds"))
     UI:setFlag("autoChests", false)
     thing("Snowy Sapling", items, at(20, 1, 0), { Interaction = "Item" }, "Plantable")
     UI:setFlag("autoPlant", true)
     run(3)
     check("plants far enough from the fire", plantedAt ~= nil and plantedAt.Magnitude >= 40, plantedAt and plantedAt.Magnitude)
     UI:setFlag("autoPlant", false)
+    clean()
+
+    -- the fortress
+    local wood, scrap, tier = camp:GetAttribute("TotalWood"), camp:GetAttribute("TotalScrap"), list:GetAttribute("CraftingTableTier")
+    attrs(camp, { TotalWood = 60, TotalScrap = 40 })
+    list:SetAttribute("CraftingTableTier", 3)
+    UI:setFlag("plotCount", 3)
+    UI:setFlag("farm", true)
+    run(8)
+    local plots = {}
+    for _, obj in ipairs(workspace:FindFirstChild("Structures"):GetChildren()) do if obj:GetAttribute("CraftedFrom") == "Farm Plot" then table.insert(plots, obj:GetPivot().Position) end end
+    check("three farm plots on one spot", #plots == 3 and (plots[1] - plots[3]).Magnitude < 1, #plots)
+    check("counts the plots", shown("Plots: 3 of 3"))
+    UI:setFlag("farm", false)
+    seeds = {}
+    UI:setFlag("wallLayers", 1)
+    UI:setFlag("torchCount", 1)
+    UI:setFlag("torches", true)
+    UI:setFlag("trapGate", true)
+    UI:setFlag("fortress", true)
+    for i = 1, 60 do thing("Sapling", items, at(200 + i, 1, 0), { Interaction = "Item" }, "Plantable") end
+    run(35)
+    local traps, wrong = 0, 0
+    for _, obj in ipairs(workspace:FindFirstChild("Structures"):GetChildren()) do if obj:GetAttribute("CraftedFrom") == "Bear Trap" then traps += 1 end end
+    for i, spot in ipairs(seeds) do
+        if spot.X < 0 and math.abs(spot.Z) < 4 and spot.X > -47 then wrong += 100 end
+        if (G2(spot) < 43 or G2(spot) > 57) or spot.X > 0 and math.abs(spot.Z) < 6 then wrong += 1 end
+        for k = 1, i - 1 do if (seeds[k] - spot).Magnitude < 2.5 then wrong += 1 end end
+    end
+    check("the torch makes the zone wider", camp:GetAttribute("OuterZoneSize") == 80)
+    check("all traps in the gate", traps == 8, traps)
+    check("wall: right distance, gate open, no spot twice", #seeds == 60 and wrong == 0, #seeds .. " wrong " .. wrong)
+    local wall = {}
+    for _, spot in ipairs(seeds) do table.insert(wall, attrs(thing("Small Tree", foliage, at(spot.X, 1, spot.Z)), { Resource = "Tree", Health = 50, AllowTool_GenericAxe = true })) end
+    workspace:SetAttribute("RealDayCounter", 2)
+    run(4)
+    check("sees the grown trees", shown("Wall: 60 of"))
+    UI:setFlag("autoChop", true)
+    run(5)
+    check("never chops its own wall", wall[1].Parent ~= nil and wall[1]:GetAttribute("Health") == 50)
+    for _, flag in ipairs({ "autoChop", "fortress", "trapGate", "torches" }) do UI:setFlag(flag, false) end
+    attrs(camp, { TotalWood = wood, TotalScrap = scrap })
+    list:SetAttribute("CraftingTableTier", tier)
     clean()
 
     -- the night
