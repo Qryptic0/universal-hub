@@ -16,10 +16,12 @@
 --   Hits count up to 64 studs (100 is refused), on every target at once, but only as often as ToolCooldown. The tool must be held.
 --   Things can be dragged to the camp from anywhere (9700 studs) when you hold them there for 0.4 s first. Chests open from anywhere.
 --   Floating 24 studs up, nothing hurts you. 5 wolves took 4 seconds. The kid can be picked up from 35 studs.
---   1 kid and 3 beds on day 1 gave day 6 after the first night.
---   Burning 30 things at the same moment broke the campfire for the rest of that match, so this burns them one by one.
+--   1 kid and 3 beds gave 5 days for the first night, 4 kids and 3 beds 8 days: day 1, 6, 14, 22 after three nights.
+--   All 4 kids came home, the last three in 42 seconds once the campfire was big enough. Campfire level 6 on day 22.
+--   The campfire takes fuel from anywhere too, half a second apiece, but only when the game's own touch script is kept out of it.
 --   Ground far away loads late: without floating you fall through it and the run is over.
--- Not tried live: a campfire above level 2 (so also the other three kids), the Giant Bed, cooking, Hunt and Work at Night.
+--   A thing that is lost keeps its name in workspace.Items but has no parts. The bench does not take it.
+-- Not tried live: the Giant Bed, cooking and Hunt.
 -- Left alone on purpose: ForyxeAdmin_V3 and every other admin or test remote, revives and everything that costs Robux or Diamonds.
 
 local env = (type(getgenv) == "function" and getgenv()) or _G
@@ -248,7 +250,7 @@ function P.kid(id)
 end
 function P.isHome(id)
     local kid = P.kid(id)
-    if kid and not kid:GetAttribute("Lost") then P.home[id] = true end
+    if kid and kid:GetAttribute("Lost") == false then P.home[id] = true end -- nil: not loaded yet
     return P.home[id] == true
 end
 function P.count()
@@ -386,7 +388,15 @@ end
 local W = {}
 local fireStuck, burnedFor = 0, 0 -- until when not to burn, and how often in a row nothing happened
 function W.lying(item) return item.Parent ~= nil and item.Parent == G.at("Items") end
+function W.untouch(item)
+    -- The game's own script asks the moment something touches the fire or the bench. For a thing from far away that is too
+    -- early: the server says no and the thing is lost. So it can't touch anything, and we ask a moment later
+    for _, part in ipairs(item:GetDescendants()) do
+        if part:IsA("BasePart") then part.CanTouch = false end
+    end
+end
 function W.pull(item, to, done, seconds) -- drags it there, then done(). The server needs a moment to see where it is
+    W.untouch(item)
     G.tell("RequestStartDraggingItem", item)
     local till = os.clock() + (seconds or 0.4)
     while os.clock() < till and W.lying(item) do
@@ -425,7 +435,9 @@ function W.wantsFuel()
     local _, fuel, full = G.fire()
     return os.clock() > fireStuck and (G.level() < TOP_FIRE or fuel / full < 0.8)
 end
+function W.solid(item) return item:FindFirstChildWhichIsA("BasePart", true) ~= nil end -- not loaded, or lost: only a name
 function W.usable(item)
+    if not W.solid(item) then return false end
     if skipped(item) or not G.mine(item) or item:GetAttribute("RagdollBody") or item:GetAttribute("Locked") then return false end
     local kind = item:GetAttribute("Interaction")
     return kind == nil or kind == "Item"
@@ -439,7 +451,7 @@ function W.forBench() -- wood and scrap that the beds and benches still need
     if on("autoFire") and W.fuelLow() and W.wantsFuel() and not other then wood = 0 end -- the fire goes first
     for _, item in ipairs(G.list("Items")) do
         if #list >= 24 then break end
-        if W.usable(item) or (item:HasTag("Gem") or item:HasTag("GreenGem")) and not skipped(item) then
+        if W.usable(item) or (item:HasTag("Gem") or item:HasTag("GreenGem")) and W.solid(item) and not skipped(item) then
             local worth = item:GetAttribute("Scrappable")
             if item:HasTag("Gem") or item:HasTag("GreenGem") then
                 table.insert(list, item)
@@ -474,37 +486,57 @@ function W.toBench()
     while busy > 0 do task.wait() end
     return true
 end
-function W.fuel() -- the best thing to burn now: big, but never so big that the fire would grow twice
-    local _, fuel, full = G.fire()
+function W.fuel() -- the biggest things first
     local wood = on("autoCraft") and P.stillNeeded() or 0
-    local best, most, small, least
+    local list = {}
     for _, item in ipairs(G.list("Items")) do
         local worth = item:GetAttribute("BurnFuel")
         if worth and W.usable(item) and (item:GetAttribute("Wet") or 0) < 1 and not (item:HasTag("CanBeGrinded") and wood > 0 and not W.fuelLow()) then
-            if worth <= full * 1.5 - fuel and (not most or worth > most) then best, most = item, worth end
-            if not least or worth < least then small, least = item, worth end
+            table.insert(list, { item = item, worth = worth })
         end
     end
-    return best or small
+    table.sort(list, function(x, y) return x.worth > y.worth end)
+    return list
 end
-function W.burn() -- one thing at a time: a whole pile at once broke the campfire for the rest of the match (seen live)
+function W.putDown(item, fire, call)
+    W.untouch(item)
+    G.tell("RequestStartDraggingItem", item)
+    task.wait(0.2)
+    if W.lying(item) then pcall(function() item:PivotTo(CFrame.new(G.pos(fire) + Vector3.new(0, 4.5, 0))) end) end
+    task.wait(0.3)
+    if W.lying(item) then G.tell(call, fire, item) end
+end
+function W.burn() -- a few at a time, so it sees what the fire does with them
     local fire = G.fire()
     if not fire or not W.wantsFuel() then return false end
-    local item = W.fuel()
-    if not item then return false end
+    local list = W.fuel()
+    if #list == 0 then return false end
     say("Feeding the fire", G.level() < TOP_FIRE and "A bigger fire opens more of the map." or "It must not go out.")
     local level, before = G.level(), select(2, G.fire())
-    W.pull(item, G.pos(fire) + Vector3.new(0, 5, 0), function() G.tell("RequestBurnItem", fire, item) end, 0.6)
+    local busy = 0
+    for i = 1, math.min(4, #list) do
+        local item = list[i].item
+        busy += 1
+        task.spawn(function()
+            pcall(W.putDown, item, fire, "RequestBurnItem")
+            busy -= 1
+        end)
+    end
+    while busy > 0 do task.wait() end
     local from = os.clock()
-    while select(2, G.fire()) <= before and G.level() == level and os.clock() - from < 2 do task.wait(0.05) end
+    while select(2, G.fire()) <= before and G.level() == level and os.clock() - from < 1.5 do task.wait(0.05) end
+    task.wait(0.15)
+    for i = 1, math.min(4, #list) do
+        local item = list[i].item
+        G.tell("StopDraggingItem", item)
+        giveUp(item, 45) -- burned, or refused
+    end
     if G.level() > level then
         burnedFor = 0
         UI:notify("Campfire level " .. G.level(), "More of the map is open.", "success")
-        task.wait(4)
     elseif select(2, G.fire()) > before then
         burnedFor = 0
     else
-        giveUp(item, 45)
         burnedFor += 1
         if burnedFor >= 3 then
             burnedFor, fireStuck = 0, os.clock() + 120
@@ -519,7 +551,9 @@ function W.cook()
     for _, item in ipairs(G.list("Items")) do
         if item:GetAttribute("Cookable") and W.usable(item) then
             say("Cooking", item.Name .. " goes on the fire.")
-            W.pull(item, G.pos(fire) + Vector3.new(0, 5, 0), function() G.tell("RequestCookItem", fire, item) end)
+            W.putDown(item, fire, "RequestCookItem")
+            task.wait(0.3)
+            G.tell("StopDraggingItem", item)
             giveUp(item, 60)
             return true
         end
@@ -549,7 +583,7 @@ function J.bring() -- a kid that is still in the sack
             G.tell("RequestBagDropItem", sack, kid, #inside <= 1)
             local from = os.clock()
             while (kid.Parent == LocalPlayer:FindFirstChild("ItemBag") or kid:GetAttribute("Lost")) and os.clock() - from < 4 do task.wait(0.1) end
-            if not kid:GetAttribute("Lost") then
+            if kid:GetAttribute("Lost") == false then
                 P.home[id] = true
                 UI:notify("Kid is home", (kid:GetAttribute("PingName") or "A kid") .. " adds a day to every night.", "success")
             end

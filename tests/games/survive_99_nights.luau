@@ -59,7 +59,7 @@ local function wolf(x, z, key)
     w:SetAttribute("Key", key)
     return w
 end
-local ids, badHits, fed, lastBurn, broken = {}, 0, 0, -9, false
+local ids, badHits, fed, broken = {}, 0, 0, false
 local SERVER = {}
 function SERVER.ToolDamageObject(obj, tool, id, cf)
     if tool.Parent ~= inv or ids[id] or not id:find("_77$") or not close(obj, 64) then badHits += 1 return { Success = false } end
@@ -99,9 +99,10 @@ function SERVER.RequestBagDropItem(s, item)
 end
 function SERVER.RequestBurnItem(f, item)
     if f ~= fire or item.Parent ~= items or not beside(item, fire) then return end
-    if os.clock() - lastBurn < .3 then broken = true end -- a pile at once
-    lastBurn = os.clock()
     if broken then return end
+    for _, part in ipairs(item:GetDescendants()) do -- the game's own script grabs it too early
+        if part:IsA("BasePart") and part.CanTouch ~= false then item:Destroy() return end
+    end
     fed += 1
     local fuel = fire:GetAttribute("FuelRemaining") + item:GetAttribute("BurnFuel")
     item:Destroy()
@@ -237,7 +238,7 @@ function GAME_TEST(UI, check)
     -- fire
     UI:setFlag("autoFire", true)
     run(8)
-    check("feeds the fire one by one", not broken and fed == 3 and #items:GetChildren() == 0, fed)
+    check("feeds the fire", fed == 3 and #items:GetChildren() == 0, fed)
     UI:setFlag("autoFire", false)
     clean()
 
@@ -270,10 +271,10 @@ function GAME_TEST(UI, check)
 
     -- the campfire does not answer
     broken = true
-    for i = 1, 6 do log(50 + i, 5) end
+    for i = 1, 14 do log(50 + i, 5) end
     UI:setFlag("autoFire", true)
-    run(15)
-    check("stops when the fire takes nothing", #items:GetChildren() == 6 and shown("The campfire takes no fuel"))
+    run(9)
+    check("stops when the fire takes nothing", #items:GetChildren() == 14 and shown("The campfire takes no fuel"))
     UI:setFlag("autoFire", false)
     broken = false
     clean()
