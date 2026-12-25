@@ -49,7 +49,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Survive 99 Nights",
     subtitle     = "Yoki",
-    version      = "v1.6",
+    version      = "v1.7",
     glyph        = "9",
     theme        = "obsidian",
     configFolder = "Survive99Nights",
@@ -552,10 +552,8 @@ UI:loop(0.5, function()
         if not skipped(thing.area) then
             giveUp(thing.area, 90) -- the whole neighbourhood comes with it
             asking += 1
-            task.spawn(function()
-                pcall(function() LocalPlayer:RequestStreamAroundAsync(thing.at, 4) end)
-                asking -= 1
-            end)
+            task.spawn(function() pcall(function() LocalPlayer:RequestStreamAroundAsync(thing.at, 4) end) end)
+            task.delay(1.5, function() asking -= 1 end) -- sometimes the game never answers, so don't wait for it
         end
     end
 end)
