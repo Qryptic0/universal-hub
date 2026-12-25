@@ -23,7 +23,10 @@ attrs(workspace, { State = "Day", SecondsLeft = 170, StoryDayCounter = 1, Progre
 local map = make("Folder", "Map", workspace)
 local ground = make("Folder", "Ground", map)
 local grass, path = make("Part", "Grass", ground, { CFrame = at(0, 0, 0) }), make("Part", "Path", ground, { CFrame = at(0, 0, 0) })
-function M:Raycast(from) return { Position = V(from.X, 0, from.Z), Instance = (from.X < 0 and math.abs(from.Z) < 4 and from.X > -47) and path or grass } end -- a path on one side
+function M:Raycast(from) -- a building on one side
+    local house = from.X < 0 and math.abs(from.Z) < 4 and from.X > -47
+    return { Position = V(from.X, house and 12 or 0, from.Z), Instance = house and path or grass }
+end
 local camp = attrs(make("Folder", "Campground", map), { TotalWood = 0, TotalScrap = 0, TotalGems = 0 })
 local fire = thing("MainFire", camp, at(0, 1, 0), { FuelRemaining = 0, FuelTarget = 75 })
 local bench = thing("CraftingBench", camp, at(20, 1, 0), {}, "CraftingBench")

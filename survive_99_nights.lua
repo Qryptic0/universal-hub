@@ -25,9 +25,11 @@
 --     trees with a Strong Axe gives about 45 saplings a minute. They come up in the morning when they were
 --     planted 3 minutes before, also 1 stud apart.
 --   A Diamond lay in a Jungle chest and could be taken from 512 studs away. Day 50 gave 2 more.
---   The wall around Santa's Sack: 162 spots instead of 150, and it bends around it.
+--   Six cultists attacked the wall: the only ones inside came through the one hole that was still there. Saplings are also taken on paths.
+--   20 farm plots on one spot: 17 of them were ripe on one morning, and about 100 carrots lay there.
+--   A lightning rod caught a strike right where the player stood.
 --   A storm: CreateLightning names the spot and the seconds until it hits (5.5). It hurts within 18 studs of the spot on the ground.
--- Not tried live: cooking, Hunt, Dodge Lightning during a real strike, and whether a rod really catches one.
+-- Not tried live: cooking, Hunt, and Dodge Lightning during a real strike.
 -- Left alone on purpose: ForyxeAdmin_V3 and every other admin or test remote, revives and everything that costs Robux or Diamonds.
 
 local env = (type(getgenv) == "function" and getgenv()) or _G
@@ -43,7 +45,7 @@ local LocalPlayer = game:GetService("Players").LocalPlayer
 local UI = CoolGUI.new({
     title        = "Survive 99 Nights",
     subtitle     = "Yoki",
-    version      = "v1.3",
+    version      = "v1.4",
     glyph        = "9",
     theme        = "obsidian",
     configFolder = "Survive99Nights",
@@ -762,14 +764,16 @@ P.extra = function()
     return wood, scrap
 end
 local wallLook
-function F.free(at) -- the ground when a tree can stand there: grass, and no path or building on it
+function F.free(at) -- the ground when a tree can stand there. The server takes grass and paths, so only buildings, rocks and water are in the way
     local map = G.at("Map")
     local look = {}
     for _, name in ipairs({ "Ground", "Snow", "Landmarks", "Water" }) do table.insert(look, map and map:FindFirstChild(name)) end
     wallLook = wallLook or RaycastParams.new()
     wallLook.FilterType, wallLook.FilterDescendantsInstances = Enum.RaycastFilterType.Include, look
     local hit = workspace:Raycast(at + Vector3.new(0, 50, 0), Vector3.new(0, -120, 0), wallLook)
-    return hit and hit.Instance.Name == "Grass" and hit.Position or nil
+    if not hit or hit.Instance.Name == "Grass" then return hit and hit.Position end
+    local water, up = map:FindFirstChild("Water"), hit.Position.Y - G.home().Y
+    return up < 3 and up > -12 and not (water and hit.Instance:IsDescendantOf(water)) and hit.Position or nil
 end
 local function line(radius) -- a closed line around the camp that bends around whatever is in the way
     local home, points = G.home(), {}
@@ -1310,7 +1314,7 @@ end, "accent")
 
 -- === FORTRESS ===
 local groupWall = tabFort:addGroup("Tree Wall", true)
-local wallRow = kit.toggle(groupWall, "Tree Wall", "Chops big trees for saplings and plants them side by side around the safe zone. The wall bends around paths and buildings. They grow over one or two nights. You get out by flying, or through the Trap Gate.", "fortress", false)
+local wallRow = kit.toggle(groupWall, "Tree Wall", "Chops big trees for saplings and plants them side by side around the safe zone. The wall bends around buildings and water. They grow over one or two nights. You get out by flying, or through the Trap Gate.", "fortress", false)
 UI:foldUnder(wallRow, groupWall:addSlider("Layers", "Every layer stands in front of the gaps of the last one.", 1, 5, F.layers, function(v) F.layers = v end, { flag = "wallLayers" }))
 UI:foldUnder(wallRow, groupWall:addSlider("Distance", "In studs, from the edge of the safe zone to the wall.", 0, 30, F.extra, function(v) F.extra = v end, { flag = "wallExtra" }))
 local wallInfo = groupWall:addLabel("Wall: -")
