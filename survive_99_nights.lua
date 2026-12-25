@@ -1,0 +1,1026 @@
+-- Survive 99 Nights hub, made with Cool GUI. Loaded by hub.lua.
+--
+-- How the game works (read from its scripts and its map, 2026-12-25, unless it says web):
+--   workspace has State (Day/Night), SecondsLeft, StoryDayCounter and Progress (campfire level). The server runs that clock:
+--     a day is 3 minutes and a night 1:30 (web, fits the clock seen live). Nothing here can speed it up.
+--   Every morning adds 1 day, 1 more per rescued kid (4) and 1 more per kind of bed (4): 9 days per night at most.
+--   ToolDamageObject(target, tool, hit id, your CFrame, last hit) has no damage in it: the server decides that from the weapon.
+--     The game's own swing hits everything in a box of about 7 studs, once per ToolCooldown.
+--   Loose things are in workspace.Items: BurnFuel (campfire), Scrappable and the tag CanBeGrinded (bench), RestoreHunger, Cookable.
+--     The sack: RequestBagStoreItem and RequestBagDropItem. Then RequestBurnItem, RequestCookItem or RequestScrapItem.
+--   Prices, SoldOut and CraftingTableTier are on ReplicatedStorage["Crafting Table"], what the camp has is on Map.Campground.
+--   Map.MissingKids holds where the kids are. Their door needs the key that the animals in front of it drop. Kids go in the sack.
+--   Small trees have 50 health. Big ones 1750, need a tier 3 axe, and are the only ones that name a sapling.
+--   The Deer can't be attacked (NotAttackable).
+-- Tried live on 2026-12-25, alone in a match:
+--   Hits count up to 64 studs (100 is refused), on every target at once, but only as often as ToolCooldown. The tool must be held.
+--   Things can be dragged to the camp from anywhere (9700 studs) when you hold them there for 0.4 s first. Chests open from anywhere.
+--   Floating 24 studs up, nothing hurts you. 5 wolves took 4 seconds. The kid can be picked up from 35 studs.
+--   1 kid and 3 beds on day 1 gave day 6 after the first night.
+--   Burning 30 things at the same moment broke the campfire for the rest of that match, so this burns them one by one.
+--   Ground far away loads late: without floating you fall through it and the run is over.
+-- Not tried live: a campfire above level 2 (so also the other three kids), the Giant Bed, cooking, Hunt and Work at Night.
+-- Left alone on purpose: ForyxeAdmin_V3 and every other admin or test remote, revives and everything that costs Robux or Diamonds.
+
+local env = (type(getgenv) == "function" and getgenv()) or _G
+local shared = env._UniversalHub -- set by hub.lua, which keeps a copy of every download for when GitHub is down
+local function download(url) return shared and shared.get(url) or game:HttpGet(url, true) end
+local CoolGUI = loadstring(download("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.13/library.lua"))()
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local Tags = game:GetService("CollectionService")
+local LocalPlayer = game:GetService("Players").LocalPlayer
+
+local UI = CoolGUI.new({
+    title        = "Survive 99 Nights",
+    subtitle     = "Yoki",
+    version      = "v1.0",
+    glyph        = "9",
+    theme        = "obsidian",
+    configFolder = "Survive99Nights",
+})
+local kit = loadstring(download("https://raw.githubusercontent.com/Qryptic0/yoki/main/kit.lua"))()(UI)
+
+local catMain, catWorld, catMisc = UI:addCategory("Main"), UI:addCategory("World"), UI:addCategory("Misc")
+local tabRoute = UI:addTab("Day 100", catMain, { icon = "trophy" })
+local tabFight = UI:addTab("Fight", catMain, { icon = "sword" })
+local tabCamp = UI:addTab("Camp", catMain, { icon = "home" })
+local tabSee = UI:addTab("Find Things", catWorld, { icon = "eye" })
+local tabMove = UI:addTab("Movement", catWorld, { icon = "map" })
+local tabTools = UI:addTab("Tools", catMisc, { icon = "sliders" })
+local tabSettings = UI:addTab("Settings", catMisc, { icon = "gear" })
+
+-- === THE GAME ===
+-- Everything that touches the game is in G, so an update of the game breaks one place.
+local G = {}
+local function flat(v) return Vector3.new(v.X, 0, v.Z) end -- without the height
+local reach = 60 -- studs, the slider in Fight
+
+function G.at(path) -- G.at("Map.Campground.MainFire") or nil
+    local obj = workspace
+    for name in path:gmatch("[^%.]+") do
+        obj = obj and obj:FindFirstChild(name)
+    end
+    return obj
+end
+function G.list(path)
+    local folder = G.at(path)
+    return folder and folder:GetChildren() or {}
+end
+function G.pos(obj)
+    if obj:IsA("BasePart") then return obj.Position end
+    local ok, cf = pcall(function() return obj:GetPivot() end)
+    return ok and cf.Position or nil
+end
+local function remote(name)
+    local folder = ReplicatedStorage:FindFirstChild("RemoteEvents")
+    return folder and folder:FindFirstChild(name)
+end
+function G.tell(name, ...)
+    local r = remote(name)
+    if r then r:FireServer(...) end
+end
+function G.ask(name, ...) -- the server's answer, or nil when it takes longer than 4 seconds
+    local r = remote(name)
+    if not r then return nil end
+    local args, done, answer = table.pack(...), false, nil
+    task.spawn(function()
+        pcall(function() answer = r:InvokeServer(table.unpack(args, 1, args.n)) end)
+        done = true
+    end)
+    local from = os.clock()
+    while not done and os.clock() - from < 4 do task.wait() end
+    return answer
+end
+function G.yes(answer) return answer == true or type(answer) == "table" and answer.Success == true end
+
+function G.day() return workspace:GetAttribute("StoryDayCounter") or 1 end
+function G.night() return workspace:GetAttribute("State") == "Night" end
+function G.left() return workspace:GetAttribute("SecondsLeft") or 0 end
+function G.level() return workspace:GetAttribute("Progress") or 1 end
+function G.has(what) -- "Wood", "Scrap", "Gems": what the camp has
+    local camp = G.at("Map.Campground")
+    return camp and camp:GetAttribute("Total" .. what) or 0
+end
+function G.fire()
+    local fire = G.at("Map.Campground.MainFire")
+    if not fire then return nil, 0, 1 end
+    return fire, fire:GetAttribute("FuelRemaining") or 0, math.max(1, fire:GetAttribute("FuelTarget") or 1)
+end
+function G.home()
+    local fire = G.fire()
+    return fire and G.pos(fire) or Vector3.zero
+end
+function G.bench() -- the thing that takes wood and scrap
+    for _, obj in ipairs(Tags:GetTagged("CraftingBench")) do
+        if obj:IsDescendantOf(workspace) then return obj end
+    end
+    return G.at("Map.Campground.CraftingBench")
+end
+function G.away(at) return flat(at - G.home()).Magnitude end
+function G.mine(obj) -- not somebody else's
+    local owner = obj:GetAttribute("Owner")
+    return owner == nil or owner == LocalPlayer.UserId
+end
+
+local groundLook
+function G.ground(at) -- the ground under or above a point, or nil
+    local map = G.at("Map")
+    local grass, snow = map and map:FindFirstChild("Ground"), map and map:FindFirstChild("Snow")
+    if not grass then return nil end
+    groundLook = groundLook or RaycastParams.new()
+    groundLook.FilterType, groundLook.FilterDescendantsInstances = Enum.RaycastFilterType.Include, snow and { grass, snow } or { grass }
+    local hit = workspace:Raycast(at + Vector3.new(0, 50, 0), Vector3.new(0, -120, 0), groundLook)
+    return hit and hit.Position or nil
+end
+
+function G.tools()
+    local inv = LocalPlayer:FindFirstChild("Inventory")
+    return inv and inv:GetChildren() or {}
+end
+function G.sack() -- the sack, what is in it, and how much still fits
+    for _, tool in ipairs(G.tools()) do
+        if tool:HasTag("ItemBag") then
+            local bag = LocalPlayer:FindFirstChild("ItemBag")
+            local inside = bag and bag:GetChildren() or {}
+            return tool, inside, math.max(0, (tool:GetAttribute("Capacity") or 0) - #inside)
+        end
+    end
+    return nil, {}, 0
+end
+local MELEE = { GenericAxe = true, GenericSword = true, Chainsaw = true }
+function G.damage(tool) return (tool:GetAttribute("WeaponDamage") or 0) / math.max(0.1, tool:GetAttribute("ToolCooldown") or 0.5) end
+function G.weapon()
+    local best
+    for _, tool in ipairs(G.tools()) do
+        if MELEE[tool:GetAttribute("ToolName")] and G.damage(tool) > (best and G.damage(best) or 0) then best = tool end
+    end
+    return best
+end
+function G.axe()
+    local best
+    for _, tool in ipairs(G.tools()) do
+        local kind, power = tool:GetAttribute("ToolName"), tool:GetAttribute("WeaponResourceDamage") or 0
+        if (kind == "GenericAxe" or kind == "Chainsaw") and power > (best and best:GetAttribute("WeaponResourceDamage") or 0) then best = tool end
+    end
+    return best
+end
+
+local held, heldBy, hits = nil, nil, 100000 + math.random(1, 9000) * 10
+function G.hold(tool)
+    local char = LocalPlayer.Character
+    local handle = char and char:FindFirstChild("ToolHandle")
+    local real = handle and handle:FindFirstChild("OriginalItem")
+    if held == tool and heldBy == char and (not real or real.Value == tool) then return end
+    held, heldBy = tool, char
+    G.tell("EquipItemHandle", "FireAllClients", tool) -- how the game says it too
+end
+function G.hit(target, tool, last)
+    local _, _, root = kit.parts()
+    if not root then return end
+    hits += 1
+    local id = hits .. "_" .. math.abs(LocalPlayer.UserId or 0)
+    task.spawn(function()
+        local r = remote("ToolDamageObject")
+        if r then pcall(function() r:InvokeServer(target, tool, id, root.CFrame, last) end) end
+    end)
+end
+function G.health(npc)
+    local hum = npc:FindFirstChild("NPC")
+    return hum and hum:IsA("Humanoid") and hum.Health or 0, hum and hum:IsA("Humanoid") and hum.MaxHealth or 1
+end
+function G.enemy(npc) -- something the game lets you hit
+    if npc:GetAttribute("KidId") or npc:GetAttribute("NotAttackable") or npc:GetAttribute("NotDamageable") then return false end
+    if npc:GetAttribute("Tamed") or npc:GetAttribute("Dead") or npc:GetAttribute("OwnerId") then return false end
+    return npc:HasTag("NPC") and G.health(npc) > 0
+end
+function G.tree(obj, axe)
+    if obj:GetAttribute("Resource") ~= "Tree" or obj:GetAttribute("Destroyed") or obj:GetAttribute("LocalDestroyed") then return false end
+    if not obj:GetAttribute("AllowTool_" .. tostring(axe:GetAttribute("ToolName"))) or (obj:GetAttribute("Health") or 0) <= 0 then return false end
+    return (obj:GetAttribute("ToolTier") or 1) <= (axe:GetAttribute("AxeLevel") or axe:GetAttribute("ToolTier") or 1)
+end
+
+-- === THE PLAN ===
+local ORDER = { "Old Bed", "Crafting Bench 2", "Regular Bed", "Crafting Bench 3", "Good Bed", "Crafting Bench 4", "Giant Bed" }
+local BEDS = { "Old Bed", "Regular Bed", "Good Bed", "Giant Bed" }
+local KIDS = { { "DinoKid", "Dino Kid" }, { "KrakenKid", "Kraken Kid" }, { "SquidKid", "Squid Kid" }, { "KoalaKid", "Koala Kid" } }
+local TOP_FIRE = 6
+
+local P = { crafted = {}, home = {}, counted = nil }
+function P.entry(name)
+    local folder = ReplicatedStorage:FindFirstChild("Crafting Table")
+    return folder and folder:FindFirstChild(name)
+end
+function P.made(name)
+    if P.crafted[name] then return true end
+    local e = P.entry(name)
+    return e ~= nil and e:GetAttribute("SoldOut") == true
+end
+function P.next()
+    for _, name in ipairs(ORDER) do
+        if P.entry(name) and not P.made(name) then return name end
+    end
+    return nil
+end
+function P.missing(name) -- what the camp still needs for one thing: wood, scrap, gems
+    local e = P.entry(name)
+    if not e then return 0, 0, 0 end
+    local function short(price, have) return math.max(0, (e:GetAttribute(price) or 0) - G.has(have)) end
+    return short("WoodPrice", "Wood"), short("ScrapPrice", "Scrap"), short("GemPrice", "Gems")
+end
+function P.stillNeeded() -- wood and scrap for everything that is left
+    local wood, scrap = -G.has("Wood"), -G.has("Scrap")
+    for _, name in ipairs(ORDER) do
+        local e = not P.made(name) and P.entry(name)
+        if e then
+            wood += e:GetAttribute("WoodPrice") or 0
+            scrap += e:GetAttribute("ScrapPrice") or 0
+        end
+    end
+    return math.max(0, wood), math.max(0, scrap)
+end
+function P.kid(id)
+    for _, npc in ipairs(G.list("Characters")) do
+        if npc:GetAttribute("KidId") == id then return npc end
+    end
+    return nil
+end
+function P.isHome(id)
+    local kid = P.kid(id)
+    if kid and not kid:GetAttribute("Lost") then P.home[id] = true end
+    return P.home[id] == true
+end
+function P.count()
+    local kids, beds = 0, 0
+    for _, k in ipairs(KIDS) do if P.isHome(k[1]) then kids += 1 end end
+    for _, name in ipairs(BEDS) do if P.made(name) then beds += 1 end end
+    return kids, beds
+end
+function P.perNight()
+    local kids, beds = P.count()
+    return math.max(1 + kids + beds, P.counted or 1)
+end
+function P.timeLeft() -- seconds until day 100 when nothing more is added
+    local day = G.day()
+    if day >= 100 then return 0 end
+    local mornings = math.ceil((100 - day) / P.perNight())
+    return G.left() + (G.night() and 0 or 90) + (mornings - 1) * 270
+end
+
+-- === WHAT IS IT DOING ===
+local doing, why = "Nothing yet", "Switch on Run It All, or single switches in Fight and Camp."
+local function say(what, because)
+    if doing ~= what then UI:log(what .. ": " .. because) end
+    doing, why = what, because
+end
+local skip = {} -- thing -> when to try it again, after the server said no. Strong keys: Roblox drops weak ones too early
+local function skipped(obj) return (skip[obj] or 0) > os.clock() end
+local function giveUp(obj, seconds) skip[obj] = os.clock() + seconds end
+UI:loop(30, function()
+    for obj, untilWhen in pairs(skip) do
+        if untilWhen < os.clock() then skip[obj] = nil end
+    end
+end)
+
+local JOBS = { "autoKill", "autoKids", "autoChop", "autoPlant", "autoFire", "autoCraft", "autoEat", "autoChests" }
+local function on(flag) return UI:isAlive() and (kit.on[flag] or kit.on.route and table.find(JOBS, flag) ~= nil) == true end
+local function working()
+    for _, flag in ipairs(JOBS) do if flag ~= "autoKill" and on(flag) then return true end end
+    return on("hunt")
+end
+
+-- === MOVING === only the planner moves you. It lets you float, so nothing can bite you and you can't fall
+-- through ground that has not loaded yet
+local function hurt(share)
+    local _, hum = kit.parts()
+    return not hum or hum.Health < hum.MaxHealth * share
+end
+local float = nil -- where the planner holds you
+UI:track(RunService.Heartbeat:Connect(function()
+    if not float then return end
+    local _, _, root = kit.parts()
+    if root then
+        root.CFrame = float
+        root.AssemblyLinearVelocity = Vector3.zero
+    end
+end))
+local function go(to) -- and a moment for the server to notice
+    float = CFrame.new(to)
+    task.wait(0.35)
+    return kit.parts() ~= nil
+end
+local HIGH, LOW = Vector3.new(11, 50, 6), Vector3.new(11, 4, 6)
+local function goHome() return go(G.home() + (G.night() and HIGH or LOW)) end
+local function atHome()
+    local _, _, root = kit.parts()
+    return root ~= nil and G.away(root.Position) < 45
+end
+local function land() -- back on your own feet
+    if not float then return end
+    float = nil
+    local _, _, root = kit.parts()
+    if root then
+        root.CFrame = CFrame.new(G.home() + LOW)
+        root.AssemblyLinearVelocity = Vector3.zero
+    end
+end
+UI:onUnload(land)
+
+local nightOut = false
+local function mayLeave() return nightOut or not G.night() end
+
+-- === HITTING ===
+local swingAt, chopping, fighting = 0, false, false -- the last two are set by the planner
+local function near(range)
+    local _, _, root = kit.parts()
+    local found = {}
+    if not root then return found end
+    for _, npc in ipairs(G.list("Characters")) do
+        if G.enemy(npc) and not skipped(npc) then
+            local at = G.pos(npc)
+            local away = at and (at - root.Position).Magnitude or math.huge
+            if away <= range then table.insert(found, { npc = npc, away = away }) end
+        end
+    end
+    table.sort(found, function(a, b) return a.away < b.away end)
+    return found
+end
+UI:loop(0.05, function()
+    if os.clock() < swingAt or not (on("autoKill") or fighting or chopping) then return end
+    local enemies = (on("autoKill") or fighting) and near(reach) or {}
+    local tool = #enemies > 0 and G.weapon()
+    if tool then
+        swingAt = os.clock() + (tool:GetAttribute("ToolCooldown") or 0.5) + 0.02
+        G.hold(tool)
+        for i = 1, math.min(#enemies, 12) do G.hit(enemies[i].npc, tool) end
+        return
+    end
+    local axe = chopping and G.axe()
+    local _, _, root = kit.parts()
+    if not (axe and root) then return end
+    swingAt = os.clock() + (axe:GetAttribute("ToolCooldown") or 0.5)
+    G.hold(axe)
+    local n = 0
+    for _, tree in ipairs(G.list("Map.Foliage")) do
+        if n >= 20 then break end
+        if G.tree(tree, axe) and not skipped(tree) and (G.pos(tree) - root.Position).Magnitude <= reach then
+            n += 1
+            G.hit(tree, axe, tree:GetAttribute("Health") <= (axe:GetAttribute("WeaponResourceDamage") or 0))
+        end
+    end
+end)
+local function clear(seconds, keep) -- fights from the air until nothing is left in reach. Returns whether it is clear
+    local from, quiet = os.clock(), os.clock()
+    fighting = true
+    while UI:isAlive() and keep() and os.clock() - from < seconds and not hurt(0.4) do
+        if #near(reach) > 0 then quiet = os.clock() end
+        if os.clock() - quiet > 1.5 then break end
+        task.wait(0.1)
+    end
+    fighting = false
+    return os.clock() - quiet > 1.5
+end
+
+-- === LOOSE THINGS === the server lets you drag them from any distance, so they come to you
+local W = {}
+local fireStuck, burnedFor = 0, 0 -- until when not to burn, and how often in a row nothing happened
+function W.lying(item) return item.Parent ~= nil and item.Parent == G.at("Items") end
+function W.pull(item, to, done, seconds) -- drags it there, then done(). The server needs a moment to see where it is
+    G.tell("RequestStartDraggingItem", item)
+    local till = os.clock() + (seconds or 0.4)
+    while os.clock() < till and W.lying(item) do
+        pcall(function() item:PivotTo(CFrame.new(to)) end)
+        task.wait()
+    end
+    local answer
+    if W.lying(item) then answer = done() end
+    G.tell("StopDraggingItem", item)
+    return answer
+end
+function W.toMe(item, call) -- brings it to you and asks the server something about it
+    local _, _, root = kit.parts()
+    if not root then return false end
+    local answer = W.pull(item, root.Position + Vector3.new(0, 0, -4), function() return G.ask(call, item) end)
+    if G.yes(answer) then return true end
+    giveUp(item, 60)
+    return false
+end
+function W.food() -- cooked or fresh
+    local list = {}
+    for _, item in ipairs(G.list("Items")) do
+        local hunger = item:GetAttribute("RestoreHunger")
+        if hunger and hunger > 0 and not item:GetAttribute("Cookable") and G.mine(item) and not skipped(item) then
+            table.insert(list, { item = item, value = hunger })
+        end
+    end
+    table.sort(list, function(a, b) return a.value > b.value end)
+    return list
+end
+function W.fuelLow()
+    local _, fuel, full = G.fire()
+    return fuel / full < 0.25
+end
+function W.wantsFuel()
+    local _, fuel, full = G.fire()
+    return os.clock() > fireStuck and (G.level() < TOP_FIRE or fuel / full < 0.8)
+end
+function W.usable(item)
+    if skipped(item) or not G.mine(item) or item:GetAttribute("RagdollBody") or item:GetAttribute("Locked") then return false end
+    local kind = item:GetAttribute("Interaction")
+    return kind == nil or kind == "Item"
+end
+function W.forBench() -- wood and scrap that the beds and benches still need
+    local wood, scrap = P.stillNeeded()
+    local list, other = {}, false
+    for _, item in ipairs(G.list("Items")) do
+        if W.usable(item) and item:GetAttribute("BurnFuel") and not item:HasTag("CanBeGrinded") then other = true end
+    end
+    if on("autoFire") and W.fuelLow() and W.wantsFuel() and not other then wood = 0 end -- the fire goes first
+    for _, item in ipairs(G.list("Items")) do
+        if #list >= 24 then break end
+        if W.usable(item) or (item:HasTag("Gem") or item:HasTag("GreenGem")) and not skipped(item) then
+            local worth = item:GetAttribute("Scrappable")
+            if item:HasTag("Gem") or item:HasTag("GreenGem") then
+                table.insert(list, item)
+            elseif worth and scrap > 0 then
+                scrap -= worth
+                table.insert(list, item)
+            elseif item:HasTag("CanBeGrinded") and wood > 0 then
+                wood -= 1
+                table.insert(list, item)
+            end
+        end
+    end
+    return list
+end
+function W.toBench()
+    local bench, list = G.bench(), W.forBench()
+    if not bench or #list == 0 then return false end
+    local upNext = P.next()
+    say("Collecting for the bench", #list .. " things fly to the bench" .. (upNext and " for the " .. upNext .. "." or "."))
+    local place, busy = G.pos(bench) + Vector3.new(0, 5, 0), 0
+    for _, item in ipairs(list) do
+        busy += 1
+        task.spawn(function()
+            pcall(W.pull, item, place, function() return G.ask("RequestScrapItem", bench, item) end)
+            local from = os.clock()
+            while W.lying(item) and os.clock() - from < 1.5 do task.wait(0.1) end
+            if W.lying(item) then giveUp(item, 45) end
+            busy -= 1
+        end)
+        while busy >= 8 do task.wait() end
+    end
+    while busy > 0 do task.wait() end
+    return true
+end
+function W.fuel() -- the best thing to burn now: big, but never so big that the fire would grow twice
+    local _, fuel, full = G.fire()
+    local wood = on("autoCraft") and P.stillNeeded() or 0
+    local best, most, small, least
+    for _, item in ipairs(G.list("Items")) do
+        local worth = item:GetAttribute("BurnFuel")
+        if worth and W.usable(item) and (item:GetAttribute("Wet") or 0) < 1 and not (item:HasTag("CanBeGrinded") and wood > 0 and not W.fuelLow()) then
+            if worth <= full * 1.5 - fuel and (not most or worth > most) then best, most = item, worth end
+            if not least or worth < least then small, least = item, worth end
+        end
+    end
+    return best or small
+end
+function W.burn() -- one thing at a time: a whole pile at once broke the campfire for the rest of the match (seen live)
+    local fire = G.fire()
+    if not fire or not W.wantsFuel() then return false end
+    local item = W.fuel()
+    if not item then return false end
+    say("Feeding the fire", G.level() < TOP_FIRE and "A bigger fire opens more of the map." or "It must not go out.")
+    local level, before = G.level(), select(2, G.fire())
+    W.pull(item, G.pos(fire) + Vector3.new(0, 5, 0), function() G.tell("RequestBurnItem", fire, item) end, 0.6)
+    local from = os.clock()
+    while select(2, G.fire()) <= before and G.level() == level and os.clock() - from < 2 do task.wait(0.05) end
+    if G.level() > level then
+        burnedFor = 0
+        UI:notify("Campfire level " .. G.level(), "More of the map is open.", "success")
+        task.wait(4)
+    elseif select(2, G.fire()) > before then
+        burnedFor = 0
+    else
+        giveUp(item, 45)
+        burnedFor += 1
+        if burnedFor >= 3 then
+            burnedFor, fireStuck = 0, os.clock() + 120
+            UI:notify("The campfire takes no fuel", "Trying again in two minutes.", "warning", 8)
+        end
+    end
+    return true
+end
+function W.cook()
+    local fire, fuel = G.fire()
+    if not on("autoEat") or not fire or fuel <= 0 or #W.food() >= 5 then return false end
+    for _, item in ipairs(G.list("Items")) do
+        if item:GetAttribute("Cookable") and W.usable(item) then
+            say("Cooking", item.Name .. " goes on the fire.")
+            W.pull(item, G.pos(fire) + Vector3.new(0, 5, 0), function() G.tell("RequestCookItem", fire, item) end)
+            giveUp(item, 60)
+            return true
+        end
+    end
+    return false
+end
+
+-- === THE JOBS === each returns whether it had something to do
+local J = {}
+function J.heal()
+    if not hurt(0.45) and not J.resting then return false end
+    J.resting = hurt(0.75)
+    if not J.resting then return false end
+    say("Resting above the fire", "Your health is low. Nothing reaches you up there.")
+    go(G.home() + HIGH)
+    task.wait(1)
+    return true
+end
+function J.bring() -- a kid that is still in the sack
+    local sack, inside = G.sack()
+    if not on("autoKids") then return false end
+    for _, kid in ipairs(inside) do
+        local id = kid:GetAttribute("KidId")
+        if id then
+            say("Bringing " .. (kid:GetAttribute("PingName") or "a kid") .. " home", "Every kid at the camp adds a day to every night.")
+            go(G.home() + LOW)
+            G.tell("RequestBagDropItem", sack, kid, #inside <= 1)
+            local from = os.clock()
+            while (kid.Parent == LocalPlayer:FindFirstChild("ItemBag") or kid:GetAttribute("Lost")) and os.clock() - from < 4 do task.wait(0.1) end
+            if not kid:GetAttribute("Lost") then
+                P.home[id] = true
+                UI:notify("Kid is home", (kid:GetAttribute("PingName") or "A kid") .. " adds a day to every night.", "success")
+            end
+            return true
+        end
+    end
+    return false
+end
+function J.eat()
+    local hunger = LocalPlayer:GetAttribute("Hunger")
+    if not on("autoEat") or not hunger or hunger > 90 then return false end
+    local food = W.food()[1]
+    if not food then return false end
+    say("Eating", ("Hunger is at %d of 200."):format(hunger))
+    W.toMe(food.item, "RequestConsumeItem")
+    return true
+end
+
+local function freeSpot() -- a place for a bed: on the ground, inside the camp, away from everything else
+    local home, taken = G.home(), {}
+    for _, path in ipairs({ "Structures", "Map.Campground" }) do
+        for _, obj in ipairs(G.list(path)) do
+            local at = G.pos(obj)
+            if at and G.away(at) < 45 and G.away(at) > 5 then table.insert(taken, at) end
+        end
+    end
+    for _, radius in ipairs({ 24, 29, 18 }) do
+        for i = 0, 15 do
+            local a = i * math.pi / 8
+            local spot = G.ground(home + Vector3.new(math.cos(a) * radius, 0, math.sin(a) * radius))
+            local free = spot ~= nil and not skipped(radius .. "/" .. i)
+            for _, at in ipairs(free and taken or {}) do
+                if flat(at - spot).Magnitude < 10 then free = false end
+            end
+            if free then return spot, radius .. "/" .. i end
+        end
+    end
+    return nil
+end
+function J.place()
+    for _, tool in ipairs(G.tools()) do
+        local name = tool:GetAttribute("StructureName")
+        local ours = false
+        for _, bed in ipairs(BEDS) do ours = ours or name ~= nil and name:find(bed, 1, true) ~= nil end -- skins put a word in front
+        if ours and not skipped(tool) then
+            local spot, key = freeSpot()
+            if not spot then
+                say("No room for the " .. name, "Place it yourself inside the camp.")
+                giveUp(tool, 60)
+                return false
+            end
+            say("Placing the " .. name, "Beds add a day to every night.")
+            go(G.home() + LOW)
+            G.hold(tool)
+            local assets = ReplicatedStorage:FindFirstChild("Assets")
+            local models, from, model = assets and assets:FindFirstChild("StructureTemplates"), os.clock(), nil
+            while models and not model and os.clock() - from < 3 do -- the game sends it once you hold the blueprint
+                model = models:FindFirstChild(name)
+                if not model then task.wait(0.1) end
+            end
+            local main = model and model:FindFirstChildWhichIsA("BasePart")
+            pcall(function() main = model.PrimaryPart or main end)
+            local up = model and model:GetAttribute("StructureHeightOffset") or main and main.Size.Y / 2 or 1
+            local answer = G.ask("RequestPlaceStructure", tool, { Valid = true, Position = spot, CFrame = CFrame.new(spot + Vector3.new(0, up, 0)) }, CFrame.new(), model and model:GetAttribute("PlaceAnywhere"))
+            if not G.yes(answer) then
+                giveUp(key, 120)
+                giveUp(tool, 3)
+            end
+            return true
+        end
+    end
+    return false
+end
+function J.craft()
+    if not on("autoCraft") then return false end
+    if J.place() then return true end
+    local name = P.next()
+    if not name or skipped(name) then return false end
+    local wood, scrap, gems = P.missing(name)
+    if wood + scrap + gems > 0 then return false end
+    say("Crafting the " .. name, name:find("Bed") and "One more day per night." or "Opens the next bed.")
+    local answer = G.ask("CraftItem", name)
+    local from = os.clock()
+    while not P.made(name) and os.clock() - from < 1.5 do task.wait(0.1) end
+    if G.yes(answer) or P.made(name) then
+        P.crafted[name] = true
+        UI:notify("Crafted", name, "success")
+    else
+        giveUp(name, 15)
+    end
+    return true
+end
+
+function J.kids()
+    if not on("autoKids") or not mayLeave() or hurt(0.6) then return false end
+    local spots = G.at("Map.MissingKids")
+    local sack, _, room = G.sack()
+    if not spots or not sack or room <= 0 then return false end
+    for _, k in ipairs(KIDS) do
+        local id, name = k[1], k[2]
+        local at, key = spots:GetAttribute(id), id .. "/" .. G.level() -- a bigger fire builds more of the map
+        if at and not P.isHome(id) and not skipped(id) and not skipped(key) then
+            say("Looking for " .. name, "Every kid at the camp adds a day to every night.")
+            local still = function() return on("autoKids") and mayLeave() and not hurt(0.4) end
+            go(at + Vector3.new(0, 25, 0))
+            local from, cave, kid = os.clock(), nil, nil
+            repeat -- it loads when you get there
+                for _, place in ipairs(G.list("Map.Landmarks")) do
+                    if place:GetAttribute("KidId") == id then cave = place end
+                end
+                kid = P.kid(id)
+                task.wait(0.1)
+            until cave and kid or os.clock() - from > 5 or not still()
+            if not kid then
+                giveUp(key, 900)
+                say(name .. " is not there yet", "That part of the map appears when the campfire is bigger.")
+                goHome()
+                return true
+            end
+            local function take()
+                go(G.pos(kid) + Vector3.new(0, 30, 0))
+                return G.yes(G.ask("RequestBagStoreItem", sack, kid)) and J.bring()
+            end
+            local door = cave and cave:FindFirstChild("LockedDoor", true)
+            if door and not door:GetAttribute("DoorOpen") then
+                local gate = door:GetAttribute("DoorClosedCF")
+                gate = gate and gate.Position or G.pos(door)
+                local function findKey()
+                    for _, item in ipairs(G.list("Items")) do
+                        if item:HasTag("KeyModel") and item:GetAttribute("UnlocksDoor") == door:GetAttribute("LockNumber") then return item end
+                    end
+                    return nil
+                end
+                local item = findKey()
+                if not item then
+                    say("Getting the key for " .. name, "The animals at the door drop it.")
+                    go(gate + Vector3.new(0, 24, 0))
+                    task.wait(1)
+                    clear(60, still)
+                    from = os.clock()
+                    while not findKey() and os.clock() - from < 2 do task.wait(0.1) end
+                    item = findKey()
+                end
+                if item and still() then
+                    say("Opening the door for " .. name, "It has the key.")
+                    go(gate + Vector3.new(0, 24, 0))
+                    W.pull(item, gate, function() return G.ask("KeyUsed", item, door) end)
+                    task.wait(0.3)
+                end
+            end
+            if still() and take() then return true end
+            giveUp(id, 45)
+            goHome()
+            return true
+        end
+    end
+    return false
+end
+
+local BETTER = { ["Item Bag"] = "Capacity", GenericAxe = "WeaponResourceDamage", GenericSword = "WeaponDamage" }
+function J.gear() -- better things than yours. The game throws the old one away, so only when it really is better
+    for _, item in ipairs(G.list("Items")) do
+        if not skipped(item) and G.mine(item) then
+            local tool, slot = item:GetAttribute("ToolName"), item:GetAttribute("ArmourSlot")
+            local call, mine
+            if item:GetAttribute("Interaction") == "Tool" and BETTER[tool] then
+                call, mine = "RequestHotbarItem", 0
+                for _, own in ipairs(G.tools()) do
+                    if own:GetAttribute("ToolName") == tool then mine = math.max(mine, own:GetAttribute(BETTER[tool]) or 0) end
+                end
+                local _, inside = G.sack()
+                if (item:GetAttribute(BETTER[tool]) or 0) <= mine or tool == "Item Bag" and #inside > 0 then call = nil end
+            elseif item:GetAttribute("Interaction") == "Armour" and slot then
+                call, mine = "RequestEquipArmour", 0
+                local worn = LocalPlayer:FindFirstChild("Armour")
+                for _, own in ipairs(worn and worn:GetChildren() or {}) do
+                    if own:GetAttribute("ArmourSlot") == slot then mine = math.max(mine, own:GetAttribute("Armour") or 0) end
+                end
+                if (item:GetAttribute("Armour") or 0) <= mine then call = nil end
+            end
+            if call then
+                say("Taking a " .. item.Name, "It is better than what you have.")
+                W.toMe(item, call)
+                return true
+            end
+        end
+    end
+    return false
+end
+function J.chests()
+    if not on("autoChests") then return false end
+    if J.gear() then return true end
+    local me, n = math.abs(LocalPlayer.UserId or 0) .. "Opened", 0
+    for _, chest in ipairs(G.list("Items")) do
+        local opens = chest:GetAttribute("Interaction") == "ItemChest" and not chest:GetAttribute("LocalOpened") and not chest:GetAttribute(me)
+        if opens and not chest:GetAttribute("Locked") and not chest:GetAttribute("RandomBox") and not skipped(chest) then
+            n += 1
+            G.tell("RequestOpenItemChest", chest)
+            giveUp(chest, 600) -- once is enough
+            task.wait(0.1)
+            if n >= 10 or not on("autoChests") then break end
+        end
+    end
+    if n == 0 then return false end
+    say("Opening chests", n == 1 and "One chest, without going there." or n .. " chests, without going there.")
+    task.wait(1)
+    return true
+end
+
+local planted = 0
+function J.plant()
+    if not on("autoPlant") then return false end
+    for _, folder in ipairs({ G.tools(), G.list("Items") }) do
+        for _, item in ipairs(folder) do
+            if item:HasTag("Plantable") and not item:HasTag("Acorn") and G.mine(item) and not skipped(item) then
+                local big = item.Name == "Giant Sapling" and 12 or 0 -- the game wants them away from the fire: 40, or 52 for the giant one
+                planted += 1
+                local ring, turn = 44 + big + planted // 24 % 3 * 9, planted % 24 * math.pi / 12
+                local spot = G.ground(G.home() + Vector3.new(math.cos(turn) * ring, 0, math.sin(turn) * ring))
+                if not spot then return true end
+                say("Planting a " .. item.Name, "It grows into a new tree close to the camp.")
+                local ask = function() return G.ask("RequestPlantItem", item, spot) end
+                local answer
+                if W.lying(item) then answer = W.pull(item, spot + Vector3.new(0, 3, 0), ask) else answer = ask() end
+                if not G.yes(answer) then giveUp(item, 60) end
+                return true
+            end
+        end
+    end
+    return false
+end
+function J.chop()
+    local axe = on("autoChop") and mayLeave() and not hurt(0.6) and G.axe()
+    if not axe then return false end
+    if kit.on.route then -- no need for more while there is enough lying around
+        local wood, lying = P.stillNeeded(), 0
+        for _, item in ipairs(G.list("Items")) do if item:HasTag("CanBeGrinded") then lying += 1 end end
+        if lying > wood + 20 or wood <= 0 and not W.wantsFuel() then return false end
+    end
+    local trees = {}
+    for _, tree in ipairs(G.list("Map.Foliage")) do
+        local at = G.tree(tree, axe) and not skipped(tree) and G.pos(tree)
+        if at then table.insert(trees, { at = at, hits = math.ceil(tree:GetAttribute("Health") / math.max(1, axe:GetAttribute("WeaponResourceDamage") or 1)) }) end
+    end
+    local best, most
+    for i = 1, #trees, math.max(1, #trees // 40) do -- where one swing touches the most trees
+        local t, together = trees[i], 0
+        for _, other in ipairs(trees) do if (other.at - t.at).Magnitude <= reach - 10 then together += 1 / other.hits end end
+        local score = math.min(together, 20) - G.away(t.at) / 1e5
+        if not most or score > most then best, most = t, score end
+    end
+    if not best then return false end
+    say("Chopping", "Every tree in reach at the same time.")
+    go(best.at + Vector3.new(0, 20, 0))
+    task.wait(0.5)
+    chopping = true
+    local since, before = os.clock(), nil
+    while UI:isAlive() and on("autoChop") and mayLeave() and not hurt(0.45) do
+        local _, _, root = kit.parts()
+        if not root then break end
+        local left, health = {}, 0
+        for _, tree in ipairs(G.list("Map.Foliage")) do
+            if G.tree(tree, axe) and not skipped(tree) and (G.pos(tree) - root.Position).Magnitude <= reach then
+                table.insert(left, tree)
+                health += tree:GetAttribute("Health")
+            end
+        end
+        if #left == 0 then break end
+        if health ~= before then before, since = health, os.clock() end
+        if os.clock() - since > 5 then -- our hits don't count on these
+            for _, tree in ipairs(left) do giveUp(tree, 300) end
+            break
+        end
+        task.wait(0.15)
+    end
+    chopping = false
+    task.wait(0.6)
+    goHome()
+    return true
+end
+function J.hunt()
+    if not on("hunt") or not mayLeave() or hurt(0.5) then return false end
+    for _, npc in ipairs(G.list("Characters")) do
+        local at = G.enemy(npc) and not skipped(npc) and G.pos(npc)
+        if at then
+            say("Hunting", npc.Name .. " is next.")
+            go(at + Vector3.new(0, 24, 0))
+            clear(20, function() return on("hunt") end)
+            if npc.Parent and G.enemy(npc) then giveUp(npc, 30) end
+            return true
+        end
+    end
+    return false
+end
+function J.fire() return on("autoFire") and W.burn() end
+function J.bench() return on("autoCraft") and W.toBench() end
+J.cook = W.cook
+
+local STEPS = { "heal", "bring", "eat", "craft", "chests", "bench", "fire", "kids", "cook", "plant", "chop", "hunt" }
+local ATHOME = { eat = true, craft = true, chests = true, bench = true, fire = true, cook = true, plant = true }
+UI:loop(0.1, function()
+    if not working() then
+        chopping, fighting = false, false
+        land()
+        return
+    end
+    if not kit.parts() then
+        say("Waiting", "You are dead. It goes on when you are back.")
+        task.wait(0.5)
+        return
+    end
+    if G.night() and not nightOut or kit.on.route and not atHome() then goHome() end
+    for _, name in ipairs(STEPS) do
+        if ATHOME[name] and on("route") and not atHome() then goHome() end
+        local ok, did = pcall(J[name])
+        if not ok then
+            chopping, fighting = false, false
+            UI:log(name .. ": " .. tostring(did), "danger")
+            task.wait(1)
+        elseif did then
+            return
+        end
+        if not UI:isAlive() then return end
+    end
+    if not kit.on.route then
+        say("Waiting", "There is nothing to do for the switches that are on.")
+        if not G.night() then land() end
+    else
+        local upNext = P.next()
+        local gems = upNext and select(3, P.missing(upNext)) or 0
+        if G.night() then
+            say("Waiting for the morning", ("The night ends in %d seconds. Tomorrow adds %d days."):format(G.left(), P.perNight()))
+        elseif gems > 0 then
+            say("Waiting at the camp", ("The %s needs %d more Cultist Gems. Cultists drop them when they attack."):format(upNext, gems))
+        else
+            say("Waiting at the camp", "Everything useful is done for now.")
+        end
+        if not G.night() then land() end
+    end
+    task.wait(0.4)
+end)
+
+-- === DAY 100 ===
+local groupRun = tabRoute:addGroup("Run It All", true)
+kit.toggle(groupRun, "Run It All", "Goes for day 100 by itself: fire, wood, beds, kids, food. You float while it works.", "route", false, function(is)
+    if is then UI:notify("Run It All", "Other players see you float and things fly to the camp. That can get you reported.", "warning", 8) end
+end)
+local labelDoing = groupRun:addLabel("Doing: " .. doing)
+local labelWhy = groupRun:addLabel("Why: " .. why)
+local stats = groupRun:addStatGrid({
+    { id = "day", label = "Day", value = "-" }, { id = "per", label = "Days per Night", value = "-" }, { id = "eta", label = "Day 100 In", value = "-" },
+    { id = "fire", label = "Campfire", value = "-" }, { id = "kids", label = "Kids Home", value = "-" }, { id = "beds", label = "Beds", value = "-" },
+}, 3)
+local groupPlan = tabRoute:addGroup("How It Plays", true)
+groupPlan:addToggle("Work at Night", "Also leaves the camp at night. Faster, but when you die alone the run is over.", false, function(v) nightOut = v end, "nightOut")
+local groupSteps = tabRoute:addGroup("The Route", true)
+groupSteps:addLabel("Every bed and every kid adds a day to every night, up to 9.")
+local stepLabels = {}
+for _, name in ipairs(ORDER) do stepLabels[name] = groupSteps:addLabel(name) end
+for _, k in ipairs(KIDS) do stepLabels[k[1]] = groupSteps:addLabel(k[2]) end
+
+-- === FIGHT ===
+local groupFight = tabFight:addGroup("Enemies", true)
+local killRow = kit.toggle(groupFight, "Auto Hit", "Hits every enemy near you as often as your weapon allows. The weapon decides the damage.", "autoKill", false)
+UI:foldUnder(killRow, groupFight:addSlider("Reach", "In studs. The game's own swing is about 7. The server took 64 and refused 100.", 6, 64, reach, function(v) reach = v end, { flag = "reach" }))
+kit.toggle(groupFight, "Hunt", "Also floats above the enemies, one group after the other.", "hunt", false)
+local fightInfo = groupFight:addLabel("Weapon: -")
+
+-- === CAMP ===
+local groupWork = tabCamp:addGroup("Work", true)
+kit.toggle(groupWork, "Rescue Kids", "Gets the lost kids, with their key if needed, and brings them home.", "autoKids", false)
+kit.toggle(groupWork, "Chop Trees", "Floats above the trees and hits all of them in reach with your best axe.", "autoChop", false)
+kit.toggle(groupWork, "Plant Saplings", "Plants every sapling around the camp. Only big trees drop them, for a Strong Axe or better.", "autoPlant", false)
+kit.toggle(groupWork, "Feed the Fire", "Pulls fuel from the whole map onto the campfire. A bigger fire opens more of the map.", "autoFire", false)
+kit.toggle(groupWork, "Beds and Benches", "Pulls wood and scrap from the whole map to the bench, then crafts and places all four beds.", "autoCraft", false)
+local groupLife = tabCamp:addGroup("Staying Alive", true)
+kit.toggle(groupLife, "Eat and Cook", "Eats when you get hungry and cooks meat.", "autoEat", false)
+kit.toggle(groupLife, "Open Chests", "Opens every chest without going there and takes better axes, swords, sacks and armour. The game throws your old one away.", "autoChests", false)
+tabCamp:addGroup("Go To", true):addButton("Campfire", "Takes you home.", "Go", function()
+    kit.moveTo(CFrame.new(G.home() + LOW))
+end, "accent")
+
+-- === FIND THINGS ===
+local groupSee = tabSee:addGroup("Through Walls", true)
+do
+    local RED, GREEN, GOLD = Color3.fromRGB(255, 105, 97), Color3.fromRGB(120, 220, 140), Color3.fromRGB(255, 200, 90)
+    local function marker(title, desc, flag, folder, look)
+        local marks = kit.markers()
+        kit.toggle(groupSee, title, desc, flag, false, function(is) if not is then marks.clear() end end)
+        kit.auto(flag, 0.4, function()
+            local _, _, root = kit.parts()
+            local seen, list = {}, {}
+            for _, obj in ipairs(G.list(folder)) do
+                local text, color, health = look(obj)
+                local part = text and (obj:FindFirstChild("HumanoidRootPart") or obj:FindFirstChildWhichIsA("BasePart", true))
+                if part then
+                    local away = root and (part.Position - root.Position).Magnitude or 0
+                    table.insert(list, { obj = obj, part = part, text = text, color = color, health = health, away = away })
+                end
+            end
+            table.sort(list, function(a, b) return a.away < b.away end)
+            for i = 1, math.min(#list, 40) do
+                local l = list[i]
+                seen[l.obj] = true
+                marks.set(l.obj, l.part, ("%s\n%d studs"):format(l.text, l.away), l.color, l.health)
+            end
+            marks.keep(seen)
+        end)
+    end
+    marker("Show Lost Kids", "Kids that still need you.", "showKids", "Characters", function(npc)
+        return npc:GetAttribute("KidId") and npc:GetAttribute("Lost") and (npc:GetAttribute("PingName") or npc.Name) or nil, GREEN
+    end)
+    marker("Show Enemies", "The closest 40, with their health.", "showEnemies", "Characters", function(npc)
+        if not G.enemy(npc) then return nil end
+        local health, max = G.health(npc)
+        return npc.Name, RED, health / math.max(1, max)
+    end)
+    local me = math.abs(LocalPlayer.UserId or 0) .. "Opened"
+    marker("Show Chests", "Chests you have not opened.", "showChests", "Items", function(item)
+        if item:GetAttribute("Interaction") ~= "ItemChest" or item:GetAttribute("LocalOpened") or item:GetAttribute(me) then return nil end
+        return item:GetAttribute("ChestName") or item.Name, GOLD
+    end)
+end
+kit.players(groupSee)
+
+-- === MOVEMENT AND TOOLS ===
+local groupMove = tabMove:addGroup("Movement", true)
+kit.walkSpeed(groupMove, { normal = 16, max = 60, default = 29, desc = "The game's own sprint is 29." })
+kit.fly(groupMove, { max = 150, default = 50 })
+kit.noclip(groupMove)
+kit.tools(tabTools:addGroup("Tools", true))
+
+-- === NUMBERS ===
+local function clock(seconds)
+    seconds = math.max(0, math.floor(seconds))
+    if seconds >= 3600 then return ("%d h %02d min"):format(seconds // 3600, seconds % 3600 // 60) end
+    return seconds >= 60 and ("%d min"):format(math.ceil(seconds / 60)) or seconds .. " s"
+end
+local lastDay = G.day()
+UI:loop(0.5, function()
+    local day = G.day()
+    if day > lastDay then
+        P.counted = day - lastDay
+        UI:log(("Day %d, %d more than yesterday"):format(day, day - lastDay), "success")
+    end
+    lastDay = day
+    local kids, beds = P.count()
+    local _, fuel, full = G.fire()
+    stats.setMany({
+        day = ("%d · %s %s"):format(G.day(), G.night() and "night" or "day", clock(G.left())),
+        per = tostring(P.perNight()), eta = G.day() >= 100 and "Done" or "About " .. clock(P.timeLeft()),
+        fire = ("Level %d · %d%%"):format(G.level(), fuel / full * 100), kids = kids .. " of 4", beds = beds .. " of 4",
+    })
+    labelDoing.Text, labelWhy.Text = "Doing: " .. doing, "Why: " .. why
+    for _, name in ipairs(ORDER) do
+        local text = name .. ": done"
+        if not P.made(name) then
+            local wood, scrap, gems = P.missing(name)
+            local parts = {}
+            for _, p in ipairs({ { wood, "wood" }, { scrap, "scrap" }, { gems, "Cultist Gems" } }) do
+                if p[1] > 0 then table.insert(parts, p[1] .. " " .. p[2]) end
+            end
+            text = name .. ": " .. (#parts > 0 and "needs " .. table.concat(parts, ", ") or "ready to craft")
+        end
+        stepLabels[name].Text = text
+    end
+    for _, k in ipairs(KIDS) do stepLabels[k[1]].Text = k[2] .. ": " .. (P.isHome(k[1]) and "home" or "still lost") end
+    local weapon = G.weapon()
+    fightInfo.Text = weapon and ("Weapon: %s, %d damage per hit"):format(weapon.Name, weapon:GetAttribute("WeaponDamage") or 0) or "Weapon: none"
+end)
+
+tabSettings:addSettingsPreset()
+UI:applyAutoLoad()
+return UI

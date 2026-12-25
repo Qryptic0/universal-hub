@@ -30,6 +30,7 @@ Keep the `true`: without it Roblox reuses the copy it downloaded earlier until y
 | `piano_rhythm_tiles.lua` | Hub for Piano Rhythm Tiles: an auto player for every song and mode, with hold notes and doubles. Duels only when you switch that on |
 | `natural_disaster_survival.lua` | Hub for Natural Disaster Survival: tells you the disaster about 40 seconds early, keeps you alive by itself on the lobby tower or on the best spot of the map, heals with your apple, and shows danger through walls |
 | `noob_incremental.lua` | Hub for Noob Incremental: buys the upgrades, noobs and tree nodes that help most for their price, rebirths and prestiges when it pays off, stands at the runes, the fire button, the tycoon and the tiers for you, claims free rewards, plays the Christmas event, and says what it is doing and why |
+| `survive_99_nights.lua` | Hub for Survive 99 Nights: goes for day 100 by itself. It hits everything in reach, rescues the kids, pulls wood, scrap and fuel from the whole map to the camp, feeds the fire, makes and places the beds, chops, plants, eats, opens every chest from the camp, floats where nothing reaches you, and says what it is doing and why |
 | `universal.lua` | The default hub, made with [Cool GUI](https://github.com/Qryptic0/cool-gui) |
 | `kit.lua` | Parts that new hubs share: speed, fly, markers through walls, server hop |
 | `template.lua` | A small working hub to start a new one from |

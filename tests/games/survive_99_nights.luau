@@ -1,0 +1,331 @@
+-- A small copy of the game: a camp, trees, loose things, a kid behind a locked door, and a server with its rules.
+local LP = game:GetService("Players").LocalPlayer
+local RS = game:GetService("ReplicatedStorage")
+local V, at = Vector3.new, function(x, y, z) return CFrame.new(x, y, z) end
+Enum.RaycastFilterType = Enum.RaycastFilterType or { Include = "Include", Exclude = "Exclude" }
+LP.UserId = 77
+local function attrs(obj, list) for k, v in pairs(list) do obj:SetAttribute(k, v) end return obj end
+local function tag(obj, ...)
+    for _, t in ipairs({ ... }) do
+        TAGS[t] = TAGS[t] or {}
+        table.insert(TAGS[t], obj)
+    end
+    return obj
+end
+local function thing(name, parent, cf, list, ...) -- a model with one part
+    local m = make("Model", name, parent)
+    make("Part", "HumanoidRootPart", m, { CFrame = cf })
+    return tag(attrs(m, list or {}), ...)
+end
+function M:RequestStreamAroundAsync() end
+
+attrs(workspace, { State = "Day", SecondsLeft = 170, StoryDayCounter = 1, Progress = 1, MapRange = 145 })
+local map = make("Folder", "Map", workspace)
+local ground = make("Part", "Ground", map, { CFrame = at(0, 0, 0) })
+function M:Raycast(from) return { Position = V(from.X, 0, from.Z), Instance = ground } end
+local camp = attrs(make("Folder", "Campground", map), { TotalWood = 0, TotalScrap = 0, TotalGems = 0 })
+local fire = thing("MainFire", camp, at(0, 1, 0), { FuelRemaining = 0, FuelTarget = 75 })
+local bench = thing("CraftingBench", camp, at(20, 1, 0), {}, "CraftingBench")
+make("Folder", "Structures", workspace)
+local items, chars, foliage = make("Folder", "Items", workspace), make("Folder", "Characters", workspace), make("Folder", "Foliage", map)
+local marks = make("Folder", "Landmarks", map)
+attrs(make("Folder", "MissingKids", map), { DinoKid = V(120, 0, 0), KoalaKid = V(0, 0, -1160) })
+
+local list = attrs(make("Folder", "Crafting Table", RS), { CraftingTableTier = 1 })
+for name, p in pairs({ ["Old Bed"] = { 20 }, ["Crafting Bench 2"] = { 5, 1 }, ["Regular Bed"] = { 0, 5, 0, 2 }, ["Giant Bed"] = { 20, 30, 1, 4 } }) do
+    attrs(make("Folder", name, list), { WoodPrice = p[1] > 0 and p[1] or nil, ScrapPrice = p[2], GemPrice = p[3], Tier = p[4] or 1 })
+end
+
+local inv, bag = make("Folder", "Inventory", LP), make("Folder", "ItemBag", LP)
+local axe = attrs(make("Model", "Old Axe", inv), { ToolName = "GenericAxe", WeaponDamage = 7, WeaponResourceDamage = 5, ToolCooldown = .5 })
+local sack = tag(attrs(make("Model", "Old Sack", inv), { ToolName = "Item Bag", Capacity = 5 }), "ItemBag")
+local events = make("Folder", "RemoteEvents", RS)
+for _, name in ipairs({ "ToolDamageObject", "RequestBagStoreItem", "RequestScrapItem", "CraftItem", "RequestPlaceStructure", "RequestConsumeItem", "RequestPlantItem", "KeyUsed", "RequestHotbarItem", "RequestEquipArmour" }) do
+    make("RemoteFunction", name, events)
+end
+for _, name in ipairs({ "EquipItemHandle", "RequestStartDraggingItem", "StopDraggingItem", "RequestBagDropItem", "RequestBurnItem", "RequestCookItem", "RequestOpenItemChest" }) do
+    make("RemoteEvent", name, events)
+end
+
+-- the server
+local function me() return LP.Character:FindFirstChild("HumanoidRootPart").CFrame.Position end
+local function close(obj, studs) return (obj:GetPivot().Position - me()).Magnitude <= studs end
+local function beside(item, place) return (item:GetPivot().Position - place:GetPivot().Position).Magnitude <= 15 end -- dragged there
+local function log(x, z) return thing("Log", items, at(x, 1, z), { BurnFuel = 20, Interaction = "Item" }, "CanBeGrinded") end
+local function wolf(x, z, key)
+    local w = thing("Wolf", chars, at(x, 1, z), { AttackRange = 4 }, "NPC")
+    local h = make("Humanoid", "NPC", w)
+    h.MaxHealth, h.Health = 45, 45
+    w:SetAttribute("Key", key)
+    return w
+end
+local ids, badHits, fed, lastBurn, broken = {}, 0, 0, -9, false
+local SERVER = {}
+function SERVER.ToolDamageObject(obj, tool, id, cf)
+    if tool.Parent ~= inv or ids[id] or not id:find("_77$") or not close(obj, 64) then badHits += 1 return { Success = false } end
+    ids[id] = true
+    local hum = obj:FindFirstChild("NPC")
+    if hum then
+        hum.Health = math.max(0, hum.Health - tool:GetAttribute("WeaponDamage"))
+        if hum.Health <= 0 then
+            local p = obj:GetPivot().Position
+            if obj:GetAttribute("Key") then thing("Key", items, at(p.X, 1, p.Z), { UnlocksDoor = 1, Interaction = "Key" }, "KeyModel") end
+            obj:Destroy()
+        end
+    else
+        obj:SetAttribute("Health", obj:GetAttribute("Health") - tool:GetAttribute("WeaponResourceDamage"))
+        if obj:GetAttribute("Health") <= 0 then
+            local p = obj:GetPivot().Position
+            obj:Destroy()
+            for i = 1, 3 do log(p.X + i, p.Z) end
+        end
+    end
+    return { Success = true }
+end
+function SERVER.RequestBagStoreItem(s, item)
+    if s ~= sack or #bag:GetChildren() >= 5 or not close(item, 40) then return { Success = false } end
+    if item:GetAttribute("KidId") and marks:FindFirstChild("LockedDoor", true) and not marks:FindFirstChild("LockedDoor", true):GetAttribute("DoorOpen") then return { Success = false } end
+    item.Parent = bag
+    return { Success = true }
+end
+function SERVER.RequestBagDropItem(s, item)
+    if item.Parent ~= bag then return end
+    local p = me()
+    item:PivotTo(at(p.X, 1, p.Z + 2))
+    if item:GetAttribute("KidId") then
+        item.Parent = chars
+        if p.Magnitude < 30 then item:SetAttribute("Lost", false) end
+    else item.Parent = items end
+end
+function SERVER.RequestBurnItem(f, item)
+    if f ~= fire or item.Parent ~= items or not beside(item, fire) then return end
+    if os.clock() - lastBurn < .3 then broken = true end -- a pile at once
+    lastBurn = os.clock()
+    if broken then return end
+    fed += 1
+    local fuel = fire:GetAttribute("FuelRemaining") + item:GetAttribute("BurnFuel")
+    item:Destroy()
+    if fuel >= fire:GetAttribute("FuelTarget") then
+        workspace:SetAttribute("Progress", workspace:GetAttribute("Progress") + 1)
+        fire:SetAttribute("FuelTarget", 400)
+    end
+    fire:SetAttribute("FuelRemaining", fuel)
+end
+function SERVER.RequestScrapItem(b, item)
+    if b ~= bench or item.Parent ~= items or not beside(item, bench) then return { Success = false } end
+    local what = item:GetAttribute("Scrappable") and "TotalScrap" or "TotalWood"
+    camp:SetAttribute(what, camp:GetAttribute(what) + (item:GetAttribute("Scrappable") or 1))
+    item:Destroy()
+    return { Success = true }
+end
+function SERVER.CraftItem(name)
+    local e = list:FindFirstChild(name)
+    if e:GetAttribute("SoldOut") or (e:GetAttribute("Tier") or 1) > list:GetAttribute("CraftingTableTier") then return { Success = false } end
+    for price, total in pairs({ WoodPrice = "TotalWood", ScrapPrice = "TotalScrap", GemPrice = "TotalGems" }) do
+        if camp:GetAttribute(total) < (e:GetAttribute(price) or 0) then return { Success = false } end
+    end
+    for price, total in pairs({ WoodPrice = "TotalWood", ScrapPrice = "TotalScrap", GemPrice = "TotalGems" }) do
+        camp:SetAttribute(total, camp:GetAttribute(total) - (e:GetAttribute(price) or 0))
+    end
+    e:SetAttribute("SoldOut", true)
+    if name:find("Bench") then list:SetAttribute("CraftingTableTier", 2)
+    else attrs(make("Model", name, inv), { ToolName = "Blueprint", StructureName = "Gingerbread " .. name }) end
+    return { Success = true }
+end
+local placed = {}
+function SERVER.RequestPlaceStructure(tool, where, turn)
+    local away = where.Position.Magnitude
+    if away < 8 or away > 32 or not turn then return { Success = false } end
+    table.insert(placed, where.Position)
+    thing(tool:GetAttribute("StructureName"), workspace:FindFirstChild("Structures"), where.CFrame)
+    tool:Destroy()
+    return { Success = true }
+end
+function SERVER.RequestConsumeItem(item)
+    LP:SetAttribute("Hunger", LP:GetAttribute("Hunger") + (item:GetAttribute("RestoreHunger") or 0))
+    item:Destroy()
+    return { Success = true }
+end
+local function G2(p) return math.sqrt(p.X ^ 2 + p.Z ^ 2) end
+local plantedAt
+function SERVER.RequestPlantItem(item, spot)
+    if spot.Magnitude < 40 or spot.Magnitude > 80 then return { Success = false } end
+    plantedAt = spot
+    item:Destroy()
+    return { Success = true }
+end
+function SERVER.KeyUsed(key, door)
+    if key:GetAttribute("UnlocksDoor") ~= door:GetAttribute("LockNumber") then return { Success = false } end
+    door:SetAttribute("DoorOpen", true)
+    key:Destroy()
+    return { Success = true }
+end
+local opened = 0
+function SERVER.RequestOpenItemChest(chest)
+    opened += 1
+    chest:SetAttribute("77Opened", true)
+    attrs(thing("Good Axe", items, chest:GetPivot(), { Interaction = "Tool", ToolName = "GenericAxe" }), { WeaponDamage = 12, WeaponResourceDamage = 10, ToolCooldown = .5 })
+    attrs(thing("Worse Axe", items, chest:GetPivot(), { Interaction = "Tool", ToolName = "GenericAxe" }), { WeaponDamage = 1, WeaponResourceDamage = 1 })
+end
+local took = {}
+function SERVER.RequestHotbarItem(item)
+    table.insert(took, item.Name)
+    axe:Destroy()
+    item.Parent = inv
+    axe = item
+    return { Success = true }
+end
+function M:FireServer(...)
+    table.insert(SENT, { self, "FireServer", select("#", ...), ... })
+    if SERVER[self.Name] then SERVER[self.Name](...) end
+end
+function M:InvokeServer(...)
+    table.insert(SENT, { self, "InvokeServer", select("#", ...), ... })
+    task.wait(0.05)
+    return SERVER[self.Name] and SERVER[self.Name](...)
+end
+
+function GAME_TEST(UI, check)
+    local function shown(text)
+        for _, d in ipairs(UI.ScreenGui:GetDescendants()) do
+            if (d.ClassName == "TextLabel" or d.ClassName == "TextButton") and tostring(d.Text):find(text, 1, true) then return true end
+        end
+        return false
+    end
+    local function clean()
+        for _, f in ipairs({ items, chars, foliage, bag }) do for _, o in ipairs(f:GetChildren()) do o:Destroy() end end
+        LP.Character:FindFirstChildOfClass("Humanoid").Health = 100
+        LP.Character:FindFirstChild("HumanoidRootPart").CFrame = at(5, 3, 0)
+    end
+    local function away() return me().Magnitude end
+    clean()
+    run(3)
+    check("does nothing by itself", #SENT == 0, #SENT)
+    check("shows the day", shown("1 · day"))
+    check("shows what the next bed needs", shown("Old Bed: needs 20 wood"))
+
+    -- hitting
+    local near, far = wolf(12, 0), wolf(150, 0)
+    local deer = thing("Deer", chars, at(8, 1, 0), { NotAttackable = true }, "NPC")
+    make("Humanoid", "NPC", deer).Health = 100
+    UI:setFlag("autoKill", true)
+    run(1.9)
+    local n = #SENT
+    check("keeps to the weapon's speed", n >= 4 and n <= 6, n)
+    run(3)
+    check("kills what is near, leaves the rest", near.Parent == nil and far.Parent == chars and deer:FindFirstChild("NPC").Health == 100)
+    check("every hit is a good one", badHits == 0, badHits)
+    check("does not move you", (me() - V(5, 3, 0)).Magnitude < 1)
+    UI:setFlag("autoKill", false)
+    UI:setFlag("hunt", true)
+    run(14)
+    check("hunt goes to them", far.Parent == nil, badHits)
+    UI:setFlag("hunt", false)
+    run(1)
+    check("off: back on the ground at the camp", me().Y < 7 and me().Magnitude < 20, me().Y)
+    clean()
+
+    -- chopping, only what the axe can do
+    local small = attrs(thing("Small Tree", foliage, at(60, 1, 0)), { Resource = "Tree", Health = 50, AllowTool_GenericAxe = true })
+    local big = attrs(thing("TreeBig1", foliage, at(70, 1, 0)), { Resource = "Tree", Health = 1750, ToolTier = 3, AllowTool_GenericAxe = true })
+    UI:setFlag("autoChop", true)
+    run(8)
+    check("chops the small tree only", small.Parent == nil and big:GetAttribute("Health") == 1750)
+    UI:setFlag("autoChop", false)
+    run(1)
+
+    -- fire
+    UI:setFlag("autoFire", true)
+    run(8)
+    check("feeds the fire one by one", not broken and fed == 3 and #items:GetChildren() == 0, fed)
+    UI:setFlag("autoFire", false)
+    clean()
+
+    -- beds
+    fire:SetAttribute("FuelRemaining", 400)
+    for i = 1, 27 do log(50 + i, 5) end
+    for i = 1, 6 do thing("Bolt", items, at(-60 - i, 1, 0), { Scrappable = 1, Interaction = "Item" }) end
+    UI:setFlag("autoCraft", true)
+    run(80)
+    check("makes and places the beds it can pay", #placed == 2, #placed .. " wood " .. camp:GetAttribute("TotalWood") .. " scrap " .. camp:GetAttribute("TotalScrap"))
+    check("beds are apart", #placed < 2 or (placed[1] - placed[2]).Magnitude >= 10)
+    check("shows what is missing", shown("1 Cultist Gems"))
+    UI:setFlag("autoCraft", false)
+    clean()
+
+    -- the kid behind a door
+    local cave = attrs(make("Model", "Jail Cellar1", marks), { KidId = "DinoKid" })
+    local door = thing("LockedDoor", cave, at(110, 1, 0), { LockNumber = 1, DoorOpen = false })
+    local kid = attrs(thing("Lost Child", chars, at(120, 1, 0)), { KidId = "DinoKid", Lost = true })
+    wolf(112, 8)
+    wolf(108, 8, true)
+    UI:setFlag("autoKids", true)
+    run(30)
+    check("gets the key and opens the door", door:GetAttribute("DoorOpen") == true)
+    check("brings the kid home", kid.Parent == chars and kid:GetAttribute("Lost") == false and kid:GetPivot().Position.Magnitude < 30)
+    check("stays away from kids it can't reach yet", shown("Koala Kid: still lost") and away() < 20, away())
+    check("counts it", shown("Dino Kid: home") and shown("1 of 4"))
+    UI:setFlag("autoKids", false)
+    run(.5)
+
+    -- the campfire does not answer
+    broken = true
+    for i = 1, 6 do log(50 + i, 5) end
+    UI:setFlag("autoFire", true)
+    run(15)
+    check("stops when the fire takes nothing", #items:GetChildren() == 6 and shown("The campfire takes no fuel"))
+    UI:setFlag("autoFire", false)
+    broken = false
+    clean()
+
+    -- food, chests, saplings
+    LP:SetAttribute("Hunger", 60)
+    thing("Carrot", items, at(40, 1, 0), { RestoreHunger = 10, Interaction = "Item" })
+    thing("Raw Meat", items, at(41, 1, 0), { RestoreHunger = 10, Cookable = true, Interaction = "Item" })
+    UI:setFlag("autoEat", true)
+    run(3)
+    check("eats what lies far away, but nothing raw", LP:GetAttribute("Hunger") == 70, LP:GetAttribute("Hunger"))
+    UI:setFlag("autoEat", false)
+    LP:SetAttribute("Hunger", 200)
+    thing("Item Chest", items, at(900, 1, 0), { Interaction = "ItemChest" })
+    UI:setFlag("autoChests", true)
+    run(6)
+    check("opens a far chest once", opened == 1, opened)
+    check("takes only the better axe", #took == 1 and took[1] == "Good Axe", table.concat(took, ","))
+    UI:setFlag("autoChests", false)
+    thing("Snowy Sapling", items, at(20, 1, 0), { Interaction = "Item" }, "Plantable")
+    UI:setFlag("autoPlant", true)
+    run(3)
+    check("plants far enough from the fire", plantedAt ~= nil and plantedAt.Magnitude >= 40, plantedAt and plantedAt.Magnitude)
+    UI:setFlag("autoPlant", false)
+    clean()
+
+    -- the night
+    local late = attrs(thing("Small Tree", foliage, at(90, 1, 0)), { Resource = "Tree", Health = 50, AllowTool_GenericAxe = true })
+    LP.Character:FindFirstChild("HumanoidRootPart").CFrame = at(100, 3, 0)
+    attrs(workspace, { State = "Night", SecondsLeft = 80 })
+    UI:setFlag("route", true)
+    run(5)
+    check("night: floats above the fire", me().Y > 40 and G2(me()) < 20 and late:GetAttribute("Health") == 50, away())
+    check("says why", shown("The night ends in"))
+    attrs(workspace, { State = "Day", SecondsLeft = 180, StoryDayCounter = 5 })
+    run(20)
+    check("morning: goes on", late.Parent == nil)
+    check("sees that a night was worth 4 days", shown("4"))
+    LP.Character:FindFirstChildOfClass("Humanoid").Health = 20
+    run(2)
+    check("low health: rests above the fire", me().Y > 40 and shown("Resting above the fire"), away())
+    UI:setFlag("route", false)
+    run(1)
+    n = #SENT
+    run(4)
+    check("off: sends nothing more", #SENT == n, #SENT - n)
+    UI:setFlag("showEnemies", true)
+    wolf(30, 30)
+    run(1)
+    check("marks enemies", shown("Wolf\n"))
+    UI:setFlag("showEnemies", false)
+    run(.5)
+    check("marks are gone again", not shown("Wolf\n"))
+    clean()
+end
