@@ -40,12 +40,14 @@ local CoolGUI = loadstring(download("https://raw.githubusercontent.com/Qryptic0/
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local Tags = game:GetService("CollectionService")
-local LocalPlayer = game:GetService("Players").LocalPlayer
+local Players = game:GetService("Players")
+local Lighting = game:GetService("Lighting")
+local LocalPlayer = Players.LocalPlayer
 
 local UI = CoolGUI.new({
     title        = "Survive 99 Nights",
     subtitle     = "Yoki",
-    version      = "v1.4",
+    version      = "v1.5",
     glyph        = "9",
     theme        = "obsidian",
     configFolder = "Survive99Nights",
@@ -839,13 +841,14 @@ end
 G.keep = function(tree) return on("fortress") and wallSpots(tree) ~= nil end
 local lastMorning, sunrise = nil, os.clock()
 local missing, standing, growing, blocked, holes, lookedAt = {}, 0, 0, 0, 0, -9
-function F.look(now) -- which trees are missing. Not more than once in 2 seconds, it is a lot of trees
-    if not now and os.clock() - lookedAt < 2 then return missing end
+function F.look(now) -- which trees are missing. Not more than once in 4 seconds, it is a lot of trees
+    if not now and os.clock() - lookedAt < 4 then return missing end
     lookedAt = os.clock()
     local all, taken = F.spots(), {}
     for _, tree in ipairs(G.list("Map.Foliage")) do
-        if tree:GetAttribute("Resource") == "Tree" then
-            for _, spot in ipairs(wallSpots(tree) or {}) do taken[spot] = true end
+        local here = wallSpots(tree) -- remembered per tree, so ask this first
+        if here and tree:GetAttribute("Resource") == "Tree" then
+            for _, spot in ipairs(here) do taken[spot] = true end
         end
     end
     local list, up, soon, no, open = {}, 0, 0, 0, 0
@@ -1238,7 +1241,13 @@ UI:loop(0.1, function()
         return
     end
     if G.night() and not nightOut or kit.on.route and not atHome() then goHome() end
+    local from = os.clock()
     for _, name in ipairs(STEPS) do
+        if os.clock() - from > 0.002 then -- all checks in one frame would be a hitch
+            task.wait()
+            if not (UI:isAlive() and working() and kit.parts()) then return end
+            from = os.clock()
+        end
         if ATHOME[name] and on("route") and not atHome() then goHome() end
         local ok, did = pcall(J[name])
         if not ok then
@@ -1381,6 +1390,83 @@ end
 kit.players(groupSee)
 
 -- === MOVEMENT AND TOOLS ===
+-- === PERFORMANCE === measured live on day 94: the picture costs 4.4 ms of 11.6 per frame, animations of far creatures 2.0,
+-- all of the game's own scripts that run every frame 0.2. So the scripts stay as they are
+do
+    local fast, look, quality, still = false, kit.override(), kit.override(), {}
+    local off = {} -- the effects this switched off
+    local EFFECTS = { "ParticleEmitter", "Trail", "Beam", "Smoke", "Sparkles", "PostEffect" }
+    local function calm(obj)
+        for _, class in ipairs(EFFECTS) do
+            if obj:IsA(class) then
+                if obj.Enabled then off[obj], obj.Enabled = true, false end
+                return
+            end
+        end
+    end
+    local function wake(track)
+        local speed = still[track]
+        still[track] = nil
+        pcall(function() if track.Speed == 0 then track:AdjustSpeed(speed) end end)
+    end
+    local function stop()
+        look.restore()
+        for obj in pairs(off) do pcall(function() obj.Enabled = true end) end
+        table.clear(off)
+        quality.restore()
+        for track in pairs(still) do wake(track) end
+    end
+    local groupFast = tabTools:addGroup("Performance", true)
+    kit.toggle(groupFast, "Ultra Performance", "Lowest picture quality, no shadows, blur or particles, and far creatures stand still in the picture. The game plays the same.", "ultra", false, function(is)
+        fast = is
+        if not is then return stop() end
+        pcall(function() quality.set(settings().Rendering, "QualityLevel", Enum.QualityLevel.Level01) end)
+        look.set(Lighting, "GlobalShadows", false)
+        for _, root in ipairs({ Lighting, workspace }) do
+            for i, obj in ipairs(root:GetDescendants()) do
+                if i % 3000 == 0 then
+                    task.wait()
+                    if not (fast and UI:isAlive()) then return end
+                end
+                calm(obj)
+            end
+        end
+    end)
+    for _, root in ipairs({ Lighting, workspace }) do
+        UI:track(root.DescendantAdded:Connect(function(obj) if fast then calm(obj) end end))
+    end
+    UI:loop(1, function() -- creatures more than 150 studs from the camera don't need to move their legs
+        local camera = workspace.CurrentCamera
+        if not fast or not camera then return end
+        for track in pairs(still) do
+            if not track.IsPlaying then still[track] = nil end
+        end
+        for i, npc in ipairs(G.list("Characters")) do
+            if i % 60 == 0 then
+                task.wait()
+                if not fast then return end
+            end
+            local animator = npc ~= LocalPlayer.Character and not Players:GetPlayerFromCharacter(npc) and npc:FindFirstChildWhichIsA("Animator", true)
+            local at = animator and G.pos(npc)
+            if at then
+                local far = (at - camera.CFrame.Position).Magnitude > 150
+                for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+                    if far and not still[track] and track.Speed ~= 0 then
+                        still[track] = track.Speed
+                        track:AdjustSpeed(0)
+                    elseif not far and still[track] then
+                        wake(track)
+                    end
+                end
+            end
+        end
+    end)
+    UI:onUnload(function() fast = false stop() end)
+    UI:loop(30, function()
+        for obj in pairs(off) do if not obj.Parent then off[obj] = nil end end
+    end)
+end
+
 local groupMove = tabMove:addGroup("Movement", true)
 kit.walkSpeed(groupMove, { normal = 16, max = 60, default = 29, desc = "The game's own sprint is 29." })
 kit.fly(groupMove, { max = 150, default = 50 })

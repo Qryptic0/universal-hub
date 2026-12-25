@@ -334,6 +334,15 @@ function GAME_TEST(UI, check)
     run(.8)
     check("lightning: a rod caught it, stay", me().Y < 10, me().Y)
 
+    -- performance
+    local light = game:GetService("Lighting")
+    UI:setFlag("ultra", true)
+    run(1)
+    check("ultra: shadows off", light.GlobalShadows == false)
+    UI:setFlag("ultra", false)
+    run(.5)
+    check("ultra: shadows back", light.GlobalShadows == true)
+
     -- the fortress
     local wood, scrap, tier = camp:GetAttribute("TotalWood"), camp:GetAttribute("TotalScrap"), list:GetAttribute("CraftingTableTier")
     attrs(camp, { TotalWood = 60, TotalScrap = 40 })
@@ -367,7 +376,7 @@ function GAME_TEST(UI, check)
     local wall = {}
     for _, spot in ipairs(seeds) do table.insert(wall, attrs(thing("Small Tree", foliage, at(spot.X, 1, spot.Z)), { Resource = "Tree", Health = 50, AllowTool_GenericAxe = true })) end
     workspace:SetAttribute("RealDayCounter", 2)
-    run(4)
+    run(6)
     check("sees the grown trees", shown("Wall: 60 of"))
     UI:setFlag("autoChop", true)
     run(5)
