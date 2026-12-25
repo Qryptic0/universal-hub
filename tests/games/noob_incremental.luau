@@ -501,6 +501,41 @@ function GAME_TEST(UI, check)
     end
     check("rich: runes and the button take turns", press >= 25 and roll >= 25, press .. " " .. roll)
 
+
+    -- runes wait for an upgrade that is close (the button gives 100 a second)
+    ups.List.Oof.Good.max, ups.List.Oof.Poor.max, ups.List.Rebirth.MoreOof.max = function() return 0 end, function() return 0 end, function() return 0 end
+    ups.List.Fire.MoreOof.cost = function(level) return level == 1 and 20000 or 1e6 end
+    wallet("Fire", 3000)
+    UI:setFlag("autoRunes", false)
+    run(15)
+    UI:setFlag("autoBuy", true)
+    run(2)
+    UI:setFlag("autoRunes", true)
+    wallet("Fire", 14000)
+    local rolls = asked("roll")
+    run(40)
+    check("runes wait for a close upgrade", asked("roll") == rolls and near(1080, -675) and shown("Runes wait, because Fire Oof is close"), asked("roll") - rolls)
+    run(35)
+    check("then buys it", n("UPGRADES", "Fire", "MoreOof") == 1, money("Fire"))
+    wallet("Fire", 14000)
+    run(45)
+    check("runes go on when the next one is far away", asked("roll") > rolls, asked("roll") - rolls)
+    LP.UPGRADES.Fire:ClearAllChildren()
+    run(35)
+    rolls = asked("roll")
+    for _ = 1, 25 do
+        wallet("Fire", 14000)
+        run(10)
+    end
+    check("runes never wait forever", asked("roll") > rolls + 5 and asked("roll") < rolls + 90, asked("roll") - rolls)
+    wallet("Fire", 14000)
+    UI:setFlag("runeWait", false)
+    rolls = asked("roll")
+    run(45)
+    check("without waiting they take turns", asked("roll") > rolls + 5, asked("roll") - rolls)
+    UI:setFlag("runeWait", true)
+    UI:setFlag("autoBuy", false)
+
     -- the event
     block(1, -15300, Color3.fromRGB(245, 250, 255))
     block(2, -15304, Color3.fromRGB(200, 220, 240))

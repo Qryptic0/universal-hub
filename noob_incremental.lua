@@ -37,7 +37,7 @@ local LocalPlayer = game:GetService("Players").LocalPlayer
 local UI = CoolGUI.new({
     title        = "Noob Incremental",
     subtitle     = "Yoki",
-    version      = "v1.2",
+    version      = "v1.3",
     glyph        = "N",
     theme        = "obsidian",
     configFolder = "NoobIncremental",
@@ -913,7 +913,26 @@ function jobs.tycoon()
         return value("FEATURES", "TYCOON", best.name) == true
     end)
 end
+-- Is an upgrade so close that runes should wait? Mostly it is about time: at the runes you are not on the fire button.
+-- Runes help too, so after 3 minutes of waiting they get a turn anyway
+local function runesWait(pay, roll) -- roll: what one roll costs
+    local goal = on.runeWait and plan[pay]
+    if not goal or (walk.runeTurn or 0) > os.clock() then return nil end
+    local missing = minus(goal.price, have(pay))
+    if missing == ZERO then return nil end
+    local button = pay == "Fire" and on.autoFire
+    local per = button and math.max(walk.fireRate or ZERO, rate(pay)) or rate(pay)
+    if per == ZERO or missing - per > math.log10(120) then return nil end -- more than 2 minutes away
+    if not button and roll + math.log10(30) < missing - 1.7 then return nil end -- a turn costs next to nothing
+    walk.waitSince = walk.waitSince or os.clock()
+    if os.clock() - walk.waitSince > 180 then
+        walk.waitSince, walk.runeTurn = nil, os.clock() + 32
+        return nil
+    end
+    return goal.name
+end
 function jobs.runes()
+    walk.waitFor = nil
     if not on.autoRunes then return end
     local best
     outside(function()
@@ -931,6 +950,11 @@ function jobs.runes()
                     if busy then rest["runes " .. name] = os.clock() + 45 end -- your share is used up: earn first
                     return
                 end
+                local close = runesWait(pay, price)
+                if close then
+                    walk.waitFor = close
+                    return
+                end
                 if not best or (rune.order or 0) > best.order then
                     best = { name = name, order = rune.order or 0, zone = zone, floor = money + math.log10(1 - math.min(share, 99) / 100), pay = pay }
                 end
@@ -938,6 +962,7 @@ function jobs.runes()
         end
     end)
     if not best then return nil end
+    if not walk.waitFor then walk.waitSince = nil end
     return { id = "runes " .. best.name, why = "Rolling " .. best.name .. " runes with your " .. best.pay, spot = best.zone.Position + Vector3.new(0, 1, 0), floor = best.floor }
 end
 function jobs.tiers()
@@ -955,7 +980,8 @@ function jobs.fire()
     if not on.autoFire or not unlocked("Fire") then return end
     local button = place.at(place.world(), "FireButtonModel", "FireButtonPart")
     if not button then return end
-    return { id = "fire", why = "Standing on the fire button", spot = button.Position + HIGH }
+    if walk.task and walk.task.id == "fire" and os.clock() - walk.task.start > 8 then walk.fireRate = rate("Fire") end
+    return { id = "fire", why = walk.waitFor and "Standing on the fire button. Runes wait, because " .. walk.waitFor .. " is close" or "Standing on the fire button", spot = button.Position + HIGH }
 end
 
 local snow = {}
@@ -1093,7 +1119,7 @@ local function choose() -- the next task, or nil and the reason
     if current > 0 and os.clock() - walk.slot < 30 then return ready[current] end
     local job = ready[current % math.max(#ready, 1) + 1]
     if job and current > 0 and job.id == task_.id then walk.slot = os.clock() end -- nothing else to do: another turn
-    return job, "Waiting: nothing to do at your places yet"
+    return job, walk.waitFor and "Runes wait, because " .. walk.waitFor .. " is close" or "Waiting: nothing to do at your places yet"
 end
 local function step()
     local any = false
@@ -1150,7 +1176,8 @@ kit.toggle(rolls, "Fire Button", "From Prestige 1. Stands on the button for Fire
 local runeRow = kit.toggle(rolls, "Roll Runes", "Stands on the rune spot. The Super rune opens at Prestige 3.", "autoRunes", false)
 local runePick = rolls:addDropdown("Rune", "Which one to roll.", { "Best I Can Pay", "Basic", "Super", "Advanced", "Awakend", "Cosmic Prism" }, 1, function(name) pick = name end, "runePick")
 local runeShare = rolls:addSlider("Spend on Runes", "How much of what you have goes to runes before you earn again. The rest is for upgrades.", 5, 95, share, function(v) share = v end, { step = 5, suffix = "%", flag = "runeShare" })
-UI:foldUnder(runeRow, runePick, runeShare)
+local runeWait = kit.toggle(rolls, "Wait for Close Upgrades", "Works with Upgrade Boards. When you can pay for the next upgrade within 2 minutes, that goes first.", "runeWait", true)
+UI:foldUnder(runeRow, runePick, runeShare, runeWait)
 local later = tabWork:addGroup("Tycoon and Tiers", true)
 kit.toggle(later, "Build the Tycoon", "From Prestige 3. Buys droppers and upgraders, cheapest first.", "autoTycoon", false)
 kit.toggle(later, "Roll Tiers", "From Prestige 5. Rolls while you have Cash for at least ten rolls.", "autoTiers", false)
