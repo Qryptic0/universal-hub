@@ -18,7 +18,10 @@
 --   It also sends errors and warnings from the console to its developers, so this hub never uses warn or error for messages.
 --   This hub changes none of that and doesn't hide anything.
 -- Left alone on purpose: Remotes.Request, DuelSync and Push (scores are never sent or changed here), and everything that costs Robux.
--- Not tried live: playing a song. Only reading the game's state was.
+-- Tried live on 2026-12-25: one solo run, "Sonata in C" (EXPERT) at RUSH speed: 478 of 478 PERFECT, 1.6 ms from the line on average.
+--   The server did NOT save that run: "NOT SAVED" on the results, no coins, no best score. Runs played by hand were saved before it.
+--   Why is not known, the server decides it. The timing it gets is the likely reason. Don't add fake mistakes or timing to get past that.
+-- Not tried live: community, daily, fade, endless and duels, pausing, and a second chance.
 
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local shared = env._UniversalHub -- set by hub.lua, which keeps a copy of every download for when GitHub is down
@@ -31,7 +34,7 @@ local LocalPlayer = game:GetService("Players").LocalPlayer
 local UI = CoolGUI.new({
     title        = "Piano Rhythm Tiles",
     subtitle     = "Yoki",
-    version      = "v1.0",
+    version      = "v1.1",
     glyph        = "P",
     theme        = "obsidian",
     configFolder = "PianoRhythmTiles",
@@ -154,7 +157,7 @@ local grid = group:addStatGrid({
     { id = "combo", label = "Combo", value = "0" },
 }, 2)
 group:addLabel("Keep the Roblox window in front: the game pauses the song when you click away.")
-group:addBanner("The game sees how close to the beat every tap is, and scores can end up on its leaderboards. Playing almost perfectly all the time can get you noticed.", "warning")
+group:addBanner("Your score may not count: in our test the game did not save a perfect run, so no coins and no best score. It sees the timing of every tap, so this can also get you noticed.", "warning")
 
 UI:track(RunService.Heartbeat:Connect(function()
     if Engine and kit.on.autoPlay and not broken then outside(play) end
