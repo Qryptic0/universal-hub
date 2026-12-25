@@ -36,6 +36,7 @@ set(1, "CURRENCIES", "ChristmasDigCooldown", "TotalMultiplier")
 set("0", "FEATURES", "PrestigeAmount")
 set("0", "FEATURES", "TycoonResetCount")
 set("", "SIMPLE_VALUES", "CurrentRuneZone")
+set(false, "EXTRA", "SETTINGS", "Max UI Tree Upg.")
 set(false, "SIMPLE_VALUES", "InChristmasZone")
 for name, open in pairs({ Starter = true, Cooker = false }) do
     set(open, "FEATURES", "NOOBS", name, "Unlocked")
@@ -182,7 +183,12 @@ function answer.UpgradeNoob(name)
         set(tostring(level + 1), "FEATURES", "NOOBS", name, "Level")
     end
 end
-answer.UpgradeNoobMax = answer.UpgradeNoob
+function answer.UpgradeNoobMax(name)
+    if n("FEATURES", "PrestigeAmount") < 1 then table.insert(wrong, "Max noob") return end
+    local before
+    repeat before = n("FEATURES", "NOOBS", name, "Level") answer.UpgradeNoob(name) until n("FEATURES", "NOOBS", name, "Level") == before
+end
+function answer.ToggleSetting(name) set(not get("EXTRA", "SETTINGS", name), "EXTRA", "SETTINGS", name) end
 function answer.PurchaseUpgradeTreeNode(which, node)
     if which ~= "StarterTree" then table.insert(wrong, which) return end
     if node == "Second" and n("UPGRADE_TREES", which, "First") < 1 then table.insert(wrong, node) return end
@@ -195,9 +201,12 @@ function answer.BuyUITreeNode(node)
     local level = n("UI_UPGRADE_TREE", node)
     local price = prism.Nodes[node].getCost(level)
     if node == "Late" or node == "MoreOof" and n("UI_UPGRADE_TREE", "TheStart") < 1 then table.insert(wrong, node) return end
-    if money("Prism") >= price then
+    while money("Prism") >= price and level < prism.Nodes[node].maxLevel do
         give("Prism", -price)
-        set(tostring(level + 1), "UI_UPGRADE_TREE", node)
+        level += 1
+        set(tostring(level), "UI_UPGRADE_TREE", node)
+        if not get("EXTRA", "SETTINGS", "Max UI Tree Upg.") then break end
+        price = prism.Nodes[node].getCost(level)
     end
 end
 function answer.Rebirth()
@@ -321,6 +330,29 @@ function GAME_TEST(UI, check)
     run(4)
     check("off: stops buying", #SENT == count)
 
+    -- Max
+    LP.UPGRADES.Oof:ClearAllChildren()
+    wallet("Oof", 1e6)
+    local single, most = asked("UpgradeUpgrade"), asked("UpgradeUpgradeMax")
+    UI:setFlag("autoBuy", true)
+    run(6)
+    check("rich: one press of Max per board", asked("UpgradeUpgradeMax") == most + 2 and asked("UpgradeUpgrade") == single, asked("UpgradeUpgradeMax") - most .. " max, " .. asked("UpgradeUpgrade") - single .. " single")
+    UI:setFlag("autoBuy", false)
+    LP.UPGRADES.Oof:ClearAllChildren()
+    ups.List.Oof.Trap = { title = "Trap", cost = function(level) return 2 ^ level end, boost = function(level) return 1.02 ^ level end, max = function() return 999 end,
+        applyBoost = function(profile, amount) profile.currency("Oof"):SetMul("trap", amount) end }
+    set("5", "UPGRADES", "Oof", "Poor")
+    wallet("Oof", 90)
+    income = 10
+    UI:setFlag("autoBuy", true)
+    run(25)
+    check("Max does not eat the money for something better", level("Good") >= 1 and level("Trap") < 8, level("Good") .. " good, " .. level("Trap") .. " trap")
+    income = 0
+    UI:setFlag("autoBuy", false)
+    run(1)
+    ups.List.Oof.Trap = nil
+    LP.UPGRADES.Oof:ClearAllChildren()
+
     -- a server that says no
     local sells = answer.UpgradeUpgrade
     answer.UpgradeUpgrade = function() end
@@ -353,11 +385,33 @@ function GAME_TEST(UI, check)
     run(4)
     check("tree stays closed until its prestige", n("UPGRADE_TREES", "StarterTree", "First") == 0)
     check("Prism tree: the free start first, then the next", n("UI_UPGRADE_TREE", "TheStart") == 1 and n("UI_UPGRADE_TREE", "MoreOof") == 1)
+    check("uses the game's setting for many levels", get("EXTRA", "SETTINGS", "Max UI Tree Upg.") == true and asked("ToggleSetting") == 1)
     set("2", "FEATURES", "PrestigeAmount")
+    wallet("Prism", 50)
     run(5)
+    check("Prism tree: the rest in one request", n("UI_UPGRADE_TREE", "MoreOof") == 3 and asked("BuyUITreeNode") == 3, asked("BuyUITreeNode"))
     check("tree: in the right order", n("UPGRADE_TREES", "StarterTree", "First") == 1 and n("UPGRADE_TREES", "StarterTree", "Second") == 1)
+    -- a node where Max buys more than is sensible: it must still be bought
+    prism.Nodes.TheStart.unlocks = { "MoreOof", "Late", "Steep", "Other" }
+    prism.Nodes.Steep = { title = "Steep", cost = { type = "Prism" }, getCost = function(level) return 100 * 30 ^ level end, maxLevel = 9, boost = function(level) return 1.5 ^ level end,
+        applyBoost = function(p, _, boost) p.currency("Oof"):SetMul("steep", boost) end }
+    prism.Nodes.Other = { title = "Other", cost = { type = "Prism" }, getCost = function() return 200 end, maxLevel = 1, boost = function() return 1.4 end,
+        applyBoost = function(p, _, boost) p.currency("Oof"):SetMul("other", boost) end }
+    wallet("Prism", 3300)
+    run(4)
+    check("Max never makes the best one wait", n("UI_UPGRADE_TREE", "Steep") == 2, n("UI_UPGRADE_TREE", "Steep"))
+    prism.Nodes.Steep, prism.Nodes.Other, prism.Nodes.TheStart.unlocks = nil, nil, { "MoreOof", "Late" }
     UI:setFlag("autoTree", false)
     UI:setFlag("autoPrism", false)
+    run(5)
+    check("puts that setting back", get("EXTRA", "SETTINGS", "Max UI Tree Upg.") == false and asked("ToggleSetting") == 2, asked("ToggleSetting"))
+    wallet("Oof", 1e7)
+    set("40", "FEATURES", "NOOBS", "Cooker", "Level")
+    local starter = n("FEATURES", "NOOBS", "Starter", "Level")
+    UI:setFlag("autoNoobs", true)
+    run(4)
+    UI:setFlag("autoNoobs", false)
+    check("Max on noobs", asked("UpgradeNoobMax") >= 1 and n("FEATURES", "NOOBS", "Starter", "Level") > starter + 3, asked("UpgradeNoobMax") .. " " .. n("FEATURES", "NOOBS", "Starter", "Level") - starter)
     set("0", "FEATURES", "PrestigeAmount")
 
     -- resets
@@ -367,7 +421,7 @@ function GAME_TEST(UI, check)
     run(5)
     check("no rebirth for next to nothing", asked("Rebirth") == 0 and shown("Waiting until that is 100%"))
     wallet("Oof", 3e6)
-    run(5)
+    run(20)
     check("rebirth when it pays off", asked("Rebirth") == 1 and money("Rebirth") >= 400, money("Rebirth"))
     set("10", "UPGRADES", "Rebirth", "MoreOof")
     wallet("Oof", 3e8)

@@ -12,6 +12,8 @@
 --   Rebirth: Oof / 10,000 x your Rebirth multiplier, resets Oof, Oof upgrades and noobs. Blaze: the same with Fire / 100,000.
 --   Tycoon reset: costs Cash, x5 for good, resets the tycoon, Cash and Cash upgrades. Prestige: costs Oof. The game does not
 --   say what it resets.
+--   Max on a board or a noob buys levels until the money or the levels run out (from the module for the Prism tree, which only
+--   does that with the setting "Max UI Tree Upg."). ToggleSetting(name) flips a setting.
 --   The first level of a noob, tycoon parts and snow noobs are bought by standing on their pad.
 --   Event: snow blocks are dug with DigChristmasSnow(column) from at most 20 studs away and sold at a cannon.
 --   Gifts go from the sleigh to eight houses, from bell level 15.
@@ -32,7 +34,7 @@ local LocalPlayer = game:GetService("Players").LocalPlayer
 local UI = CoolGUI.new({
     title        = "Noob Incremental",
     subtitle     = "Yoki",
-    version      = "v1.0",
+    version      = "v1.1",
     glyph        = "N",
     theme        = "obsidian",
     configFolder = "NoobIncremental",
@@ -252,7 +254,7 @@ local function boards(list, only) -- only: one currency, also when its switch is
                     local level, most = num("UPGRADES", kind, name), tonumber(up.max(LocalPlayer)) or 0
                     if level >= most then return end
                     offer(list, {
-                        id = kind .. "/" .. name, name = up.title or shown(name), pay = kind, price = lg(up.cost(level + 1)), level = level, left = most - level,
+                        id = kind .. "/" .. name, name = up.title or shown(name), pay = kind, price = lg(up.cost(level + 1)), level = level, left = most - level, max = true,
                         cost = up.cost, now = function() return num("UPGRADES", kind, name) end,
                         help = up.applyBoost and helps(kind, level > 0 and function(p) up.applyBoost(p, up.boost(level)) end, function(p) up.applyBoost(p, up.boost(level + 1)) end) or UNKNOWN,
                         buy = function(max) send(max and "UpgradeUpgradeMax" or "UpgradeUpgrade", kind, name) end,
@@ -282,10 +284,10 @@ local function noobs(list)
             pcall(function()
                 local rest = minus(total, r.now)
                 offer(list, {
-                    id = "Noob/" .. r.name, name = r.name .. " Noob", pay = r.pay, price = lg(r.noob.noobPrice(r.level + 1)), level = r.level, left = math.huge,
+                    id = "Noob/" .. r.name, name = r.name .. " Noob", pay = r.pay, price = lg(r.noob.noobPrice(r.level + 1)), level = r.level, left = math.huge, max = unlocked("BuyMaxNoobs"),
                     cost = r.noob.noobPrice, now = function() return num("FEATURES", "NOOBS", r.name, "Level") end,
                     help = math.max(plus(rest, r.after) - total, 1e-4),
-                    buy = function(max) send(max and unlocked("BuyMaxNoobs") and "UpgradeNoobMax" or "UpgradeNoob", r.name) end,
+                    buy = function(max) send(max and "UpgradeNoobMax" or "UpgradeNoob", r.name) end,
                 })
             end)
         end
@@ -362,7 +364,8 @@ local function screenTree(list, tree, folder, action, prefix)
             local price = lg(node.getCost(level))
             if price ~= ZERO and not rich(pay) then return end
             offer(list, {
-                id = prefix .. name, name = node.title or shown(name), pay = pay, price = price, level = level, left = 1,
+                id = prefix .. name, name = node.title or shown(name), pay = pay, price = price, level = level, left = most - level,
+                cost = function(to) return node.getCost(to - 1) end, always = value("EXTRA", "SETTINGS", "Max UI Tree Upg.") == true,
                 now = function() return num(folder, name) end,
                 help = price == ZERO and 1 or helps(pay, level > 0 and function(p) node.applyBoost(p, true, node.boost(level)) end, function(p) node.applyBoost(p, true, node.boost(level + 1)) end),
                 buy = function() send(action, name) end,
@@ -461,23 +464,35 @@ local function settle()
         end
     end
 end
--- Buying the maximum spends everything, so only when that is cheap or there are very many levels to go
-local function wantsMax(item, money)
-    if item.left <= 1 or not item.cost then return false end
-    if item.left <= 100 then
-        local sum = ZERO
-        local ok = pcall(outside, function()
-            for level = item.level + 1, item.level + item.left do sum = plus(sum, lg(item.cost(level))) end
-        end)
-        return ok and item.left > 1 and sum <= money - 0.3
-    end
-    return item.price <= money - 1.7
+-- The game's Max buys one thing until your money or its levels run out. So first work out what that would do.
+-- Returns "max", or how many single levels to buy (0: leave it)
+local function amount(item, money, cap, rival)
+    if item.price > cap then return 0 end
+    if item.left <= 1 or not item.cost then return 1 end
+    local levels, good, sum, final = 0, 0, ZERO, ZERO
+    local worthTo = rival and math.max(rival.score + 0.3, item.score) or math.huge -- up to where the next best thing is a better buy
+    pcall(outside, function()
+        for level = item.level + 1, item.level + math.min(item.left, 500) do
+            local price = lg(item.cost(level))
+            local after = plus(sum, price)
+            if after > money then break end
+            levels, sum, final = levels + 1, after, price
+            if after <= cap and price - math.log10(item.help) <= worthTo then good = levels end
+        end
+    end)
+    local cheap = sum <= money - 1 -- all of it together costs under a tenth of what you have
+    local fine = levels > 0 and sum <= cap and (cheap or good > 20 or final - math.log10(item.help) <= worthTo + 0.7) -- a little too far is fine, one press is quicker
+    if item.always then return (fine or cap == math.huge) and "max" or 0 end -- one click buys as many as you can pay; the best one never waits for that
+    if fine and levels > 1 and item.max then return "max", sum end
+    return math.clamp(good, 1, 5)
 end
+local spree -- for requests: at most this many per second
 local function shop()
     settle()
     plan = {}
     local list, saving = offers(), {}
     local goal = on.autoPrestige and prestigePrice()
+    spree = 12
     for currency, items in pairs(list) do
         local money, best = have(currency), items[1]
         local limit, canPay = math.huge, best.price <= money
@@ -488,24 +503,30 @@ local function shop()
             limit = aim[currency].price - 1
             plan[currency] = aim[currency]
         end
-        local sent = 0
-        for _, item in ipairs(items) do
-            if sent >= 4 then break end
+        for i, item in ipairs(items) do
+            if spree <= 0 then break end
             if item.price <= money and item.price <= limit and not waiting[item.id] then
                 -- While saving for something better, cheap things go on. The longer the wait, the more they may cost
                 local share = math.huge
                 if item ~= best then share = canPay and math.max(best.price - 1, money - 1.3) or best.price - (wait4(currency, best.price) > 120 and 0.6 or 1.3) end
-                if item.price <= share then
-                    local ok = pcall(item.buy, wantsMax(item, money))
-                    if ok then
-                        waiting[item.id] = { item = item, at = os.clock() }
-                        money = minus(money, item.price)
-                        sent += 1
-                    end
+                local rival = best
+                if item == best then rival = items[i + 1] end
+                local many, sum = amount(item, money, math.min(share, limit), rival)
+                for step = 1, many == "max" and 1 or many do
+                    if not pcall(item.buy, many == "max") then break end
+                    waiting[item.id] = { item = item, at = os.clock() }
+                    money = minus(money, sum or item.cost and step > 1 and lg(outside(item.cost, item.level + step)) or item.price)
+                    spree -= 1
+                    if spree <= 0 then break end
+                end
+                if item == best and item.left <= 1 then -- that one is finished: the next is the best now
+                    best = items[i + 1]
+                    if not best then break end
+                    canPay = best.price <= money
                 end
             end
         end
-        if not plan[currency] and best.price > money then plan[currency] = best end
+        if not plan[currency] and best and best.price > money then plan[currency] = best end
         if plan[currency] then
             local left = wait4(currency, plan[currency].price)
             table.insert(saving, { left = left, text = ("%s (%s %s%s)"):format(plan[currency].name, short(plan[currency].price), shown(currency), left < 86400 and ", " .. clock(left) or "") })
@@ -530,22 +551,44 @@ UI:loop(1, function() -- one loop for all buying switches, so they don't spend e
 end)
 
 local smart = tabBuy:addGroup("Smart Buying", true)
-smart:addLabel("Buys what helps most for its price, and saves up when something better is close. Skips what you have not unlocked.")
+smart:addLabel("Buys what helps most for its price, as many levels at once as makes sense, and saves up when something better is close. Skips what you have not unlocked.")
 kit.toggle(smart, "Upgrade Boards", "Oof, Rebirth, Fire, Blaze, Cash and every board you unlock later.", "autoBuy", false)
 kit.toggle(smart, "Noobs", "Levels up your noobs. Walks to the pad of a new noob when you can pay for it.", "autoNoobs", false)
 kit.toggle(smart, "Upgrade Trees", "The trees in the world, such as the Starter and Tycoon tree. Not the ones of old events.", "autoTree", false)
-kit.toggle(smart, "Prism Tree", "Spends your Prism on the tree on your screen.", "autoPrism", false)
+local prismRow = kit.toggle(smart, "Prism Tree", "Spends your Prism on the tree on your screen.", "autoPrism", false)
+UI:foldUnder(prismRow, kit.toggle(smart, "Many Levels at Once", "Switches on the game's own setting \"Max UI Tree Upg.\" while the hub buys there, and off again afterwards.", "treeMax", true))
+do
+    local mine, asked = false, 0
+    local function set(is) -- the request flips the setting, so look first
+        if value("EXTRA", "SETTINGS", "Max UI Tree Upg.") ~= not is or os.clock() - asked < 3 then return false end
+        asked = os.clock()
+        return (pcall(send, "ToggleSetting", "Max UI Tree Upg."))
+    end
+    UI:loop(1, function()
+        if on.treeMax and (on.autoPrism or on.xmasBuy) then
+            if set(true) then mine = true end
+        elseif mine and (set(false) or value("EXTRA", "SETTINGS", "Max UI Tree Upg.") == false) then
+            mine = false
+        end
+    end)
+    UI:onUnload(function()
+        asked = 0
+        if mine then set(false) end
+    end)
+end
 smart:addMultiDropdown("Never Spend", "The hub does not buy anything with these.", { "Oof", "Rebirth", "Fire", "Blaze", "Cash", "Prism", "Snow", "Jingles", "Gifts" }, {}, function(picked)
     spare = {}
     for _, name in ipairs(picked) do spare[name] = true end
 end, "neverSpend")
 
 local works = tabBuy:addGroup("Factories", true)
-kit.toggle(works, "Auto Factories", "From Prestige 4. Buys factories with up to a fifth of your Cash and merges them.", "autoFactories", false)
+kit.toggle(works, "Auto Factories", "From Prestige 4. Buys factories and merges them. Buys one at a time while you save Cash for an upgrade.", "autoFactories", false)
 kit.auto("autoFactories", 3, function()
     if not unlocked("Factories") then return end
     local all = need("Factories")
-    if not spare.Cash and lg(outside(all.Tiers[1].cost, num("FEATURES", "FACTORIES", "_rate_1"))) <= have("Cash") - 0.7 then send("BuyFactory") end
+    if not spare.Cash and lg(outside(all.Tiers[1].cost, num("FEATURES", "FACTORIES", "_rate_1"))) <= have("Cash") - 0.7 then
+        if plan.Cash then send("BuyFactory") else send("BuyFactory", true) end -- the maximum when no upgrade needs your Cash
+    end
     for tier = 1, #all.Tiers - 1 do
         local above = all.Tiers[tier + 1]
         local node = above.requiredUITreeNode
