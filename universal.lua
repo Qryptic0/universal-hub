@@ -18,7 +18,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Yoki",
     subtitle     = "Any game",
-    version      = "v1.17",
+    version      = "v1.18",
     glyph        = "Y",
     configFolder = "UniversalHub",
     perPlace     = true, -- a speed that is fine in one game can get you kicked in another
@@ -1152,7 +1152,7 @@ local function lineForHub()
     return ("[%d] = { name = %q, url = \"https://raw.githubusercontent.com/Qryptic0/yoki/main/%s\" },"):format(game.GameId, getGameName(), fileForHub())
 end
 
--- A sorted list with repeats counted, cut off at max lines
+-- A sorted list with repeats counted, cut off at max lines, or at room characters. It says so when something is left out
 local function newList()
     local count, order = {}, {}
     return {
@@ -1160,16 +1160,29 @@ local function newList()
             if not count[text] then table.insert(order, text) end
             count[text] = (count[text] or 0) + 1
         end,
-        text = function(max)
+        text = function(max, room)
             table.sort(order)
-            local out = {}
-            for i = 1, math.min(max, #order) do
-                table.insert(out, "- " .. order[i] .. (count[order[i]] > 1 and " (x" .. count[order[i]] .. ")" or ""))
+            local out, used = {}, 0
+            for _, line in ipairs(order) do
+                used += #line
+                if #out >= max or used > (room or math.huge) then break end
+                table.insert(out, "- " .. line .. (count[line] > 1 and " (x" .. count[line] .. ")" or ""))
             end
-            if #order > max then table.insert(out, "- ...and " .. (#order - max) .. " more") end
+            if #order > #out then table.insert(out, "- (" .. (#order - #out) .. " more left out to keep this short)") end
             return table.concat(out, "\n")
         end,
     }
+end
+
+-- Folders with public libraries. A game can have hundreds of those modules, and they say nothing about the game itself
+local LIBRARIES = { "node_modules", "ReactLua", "_Index", "Packages", "DevPackages", "roblox_packages", "rbxts_include" }
+local function libraryIn(path) -- the path up to that folder, or nil
+    local all, first = path .. ".", nil
+    for _, name in ipairs(LIBRARIES) do
+        local _, last = all:find("." .. name .. ".", 1, true)
+        if last and (not first or last < first) then first = last end
+    end
+    return first and all:sub(1, first - 1)
 end
 
 -- Only looks. Other players' characters and names are left out.
@@ -1194,7 +1207,7 @@ local function describeGame()
         end
     end
 
-    local remotes, modules, prompts, clicks = {}, {}, newList(), 0 -- remotes and modules are listed per folder, which keeps the prompt short
+    local remotes, modules, libraries, prompts, clicks = {}, {}, {}, newList(), 0 -- remotes and modules are listed per folder, which keeps the prompt short
     local function look(obj, path)
         if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") or obj:IsA("UnreliableRemoteEvent") then
             if obj.Name == "CharacterSoundEvent" then return end -- Roblox's own, in every character
@@ -1202,6 +1215,11 @@ local function describeGame()
             remotes[where] = remotes[where] or {}
             table.insert(remotes[where], nameOf(obj, 60))
         elseif obj:IsA("ModuleScript") then
+            local library = libraryIn(path)
+            if library then
+                libraries[library] = (libraries[library] or 0) + 1
+                return
+            end
             modules[path] = modules[path] or {}
             table.insert(modules[path], nameOf(obj, 60))
         elseif obj:IsA("ProximityPrompt") then
@@ -1254,17 +1272,20 @@ local function describeGame()
     section("My tools", tools.text(25))
     section("Teams", teams.text(15))
     section("Workspace", world.text(40))
-    local function perFolder(found, max)
+    local function perFolder(found, max, room)
         local list = newList()
         for where, names in pairs(found) do
             table.sort(names)
             local more = #names - max
             list.add(where .. ": " .. table.concat(names, ", ", 1, math.min(#names, max)) .. (more > 0 and ", and " .. more .. " more" or ""))
         end
-        return list.text(40)
+        return list.text(150, room)
     end
-    section("Remotes", perFolder(remotes, 200))
-    section("The game's own modules (often hold prices, items and how remotes are used)", perFolder(modules, 40))
+    section("Remotes", perFolder(remotes, 200, 20000))
+    section("The game's own modules (often hold prices, items and how remotes are used)", perFolder(modules, 60, 20000))
+    local public = newList()
+    for where, n in pairs(libraries) do public.add(where .. ": " .. n .. " modules") end
+    section("Public libraries (left out, they are the same in every game)", public.text(10))
     section("Hold-to-use prompts in the map", prompts.text(20))
     if clicks > 0 then section("Clickable parts", "- " .. clicks .. " ClickDetectors") end
     return table.concat(out, "\n\n")
