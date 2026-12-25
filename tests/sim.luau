@@ -218,7 +218,7 @@ for c, l in pairs(EVENTS) do local s = {}; for w in string.gmatch(l, "%S+") do s
 local GLOBAL_EVENTS = { Destroying = true, Changed = true, ChildAdded = true, ChildRemoved = true, AncestryChanged = true }
 local SERVICE_EVENTS = {
     UserInputService = "InputBegan InputEnded InputChanged TouchStarted TouchMoved TouchEnded WindowFocusReleased WindowFocused TextBoxFocused TextBoxFocusReleased",
-    RunService = "RenderStepped Heartbeat Stepped", Players = "PlayerAdded PlayerRemoving", DataModel = "Loaded", Player = "Idled CharacterAdded",
+    RunService = "RenderStepped Heartbeat Stepped", Players = "PlayerAdded PlayerRemoving", DataModel = "Loaded", Player = "Idled CharacterAdded CharacterRemoving", Humanoid = "Died",
 }
 for c, l in pairs(SERVICE_EVENTS) do local s = {}; for w in string.gmatch(l, "%S+") do s[w] = true end; EVENTS[c] = s end
 

@@ -66,8 +66,8 @@ It is off until you switch on *Record*. That puts a hook on the game's calls, wh
 
 - **Movement:** walk speed, jump power, air jump, fly, noclip
 - **Auto:** auto clicker (held tool or mouse pointer), key presser (again and again, or held down), instant prompts
-- **Players:** names, distance and health through walls, go to a player, watch a player, alerts when a friend or staff joins, leave when staff join
-- **World:** saved places, Ctrl + click to go, find objects by name, freecam, unlimited zoom, full bright, no fog, field of view
+- **Players:** names, distance and health through walls, anti-fling, go to a player, watch a player, alerts when a friend or staff joins, leave when staff join
+- **World:** saved places, back to where you died, Ctrl + click to go, find objects by name, freecam, unlimited zoom, full bright, no fog, field of view
 - **Server:** anti-AFK, auto-rejoin, quiet or random server, rejoin
 - **Performance:** low graphics, FPS limit
 - **New Hub:** a ready-made AI prompt for building a hub for the game you are in, with recordings of what the game sends

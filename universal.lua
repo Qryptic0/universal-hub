@@ -3,7 +3,7 @@
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local shared = env._UniversalHub -- set by hub.lua, which keeps a copy of every download for when GitHub is down
 local function download(url) return shared and shared.get(url) or game:HttpGet(url, true) end
-local CoolGUI = loadstring(download("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.12/library.lua"))()
+local CoolGUI = loadstring(download("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.13/library.lua"))()
 local HUB_URL = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/hub.lua"
 
 local Players = game:GetService("Players")
@@ -18,7 +18,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Yoki",
     subtitle     = "Any game",
-    version      = "v1.16",
+    version      = "v1.17",
     glyph        = "Y",
     configFolder = "UniversalHub",
     perPlace     = true, -- a speed that is fine in one game can get you kicked in another
@@ -103,12 +103,12 @@ switches.speedOn = walk:addToggle("Walk Speed", "Keeps your speed at the number 
     speedOn = on
     if not on then speedKeep.restore() end
 end, "speedOn")
-walk:addSlider("Speed", "Most games start at 16.", 16, 300, speed, function(v) speed = v end, { flag = "speed" })
-walk:addToggle("Jump Power", "Keeps your jump at the number below.", false, function(on)
+UI:foldUnder(switches.speedOn, walk:addSlider("Speed", "Most games start at 16.", 16, 300, speed, function(v) speed = v end, { flag = "speed" }))
+local jumpSwitch = walk:addToggle("Jump Power", "Keeps your jump at the number below.", false, function(on)
     jumpOn = on
     if not on then jumpKeep.restore() end
 end, "jumpOn")
-walk:addSlider("Power", "Most games start at 50.", 50, 500, jump, function(v) jump = v end, { flag = "jump" })
+UI:foldUnder(jumpSwitch, walk:addSlider("Power", "Most games start at 50.", 50, 500, jump, function(v) jump = v end, { flag = "jump" }))
 switches.airJump = walk:addToggle("Jump in the Air", "Jump again as often as you like.", false, function(on) airJump = on end, "airJump")
 
 UI:track(RunService.Heartbeat:Connect(function()
@@ -170,7 +170,7 @@ switches.fly = air:addToggle("Fly", "WASD to steer, Space or E up, Ctrl or Q dow
     flyOn = on
     if not on then stopFlying() end
 end, "fly")
-air:addSlider("Fly Speed", "Studs per second.", 10, 400, flySpeed, function(v) flySpeed = v end, { flag = "flySpeed" })
+UI:foldUnder(switches.fly, air:addSlider("Fly Speed", "Studs per second.", 10, 400, flySpeed, function(v) flySpeed = v end, { flag = "flySpeed" }))
 UI:track(RunService.RenderStepped:Connect(function()
     if not flyOn or freeOn then return stopFlying() end
     local _, hum, root = parts()
@@ -364,13 +364,50 @@ switches.esp = esp:addToggle("Show Players", "Name, distance and health through 
     espOn = on
     if on then drawTags() else clearTags() end
 end, "esp")
-esp:addToggle("Outline", "Glow around the closest 25 players.", true, function(on) espOutline = on end, "espOutline")
-esp:addToggle("Team Colors", "Uses your color below when a game has no teams.", true, function(on) espTeam = on end, "espTeam")
-esp:addColorPicker("Color", "For players without a team.", espColor, function(c) espColor = c end, "espColor")
-esp:addSlider("Range", "Hides players farther away.", 100, 10000, espRange, function(v) espRange = v end, { step = 100, suffix = " studs", flag = "espRange" })
+UI:foldUnder(switches.esp,
+    esp:addToggle("Outline", "Glow around the closest 25 players.", true, function(on) espOutline = on end, "espOutline"),
+    esp:addToggle("Team Colors", "Uses your color below when a game has no teams.", true, function(on) espTeam = on end, "espTeam"),
+    esp:addColorPicker("Color", "For players without a team.", espColor, function(c) espColor = c end, "espColor"),
+    esp:addSlider("Range", "Hides players farther away.", 100, 10000, espRange, function(v) espRange = v end, { step = 100, suffix = " studs", flag = "espRange" }))
 UI:loop(0.15, function() if espOn then drawTags() end end)
 UI:track(Players.PlayerRemoving:Connect(dropTag))
 UI:onUnload(clearTags)
+
+-- Someone flings you by spinning their character into yours, so nobody's body can touch you anymore
+do
+    local on, bodies, changed = false, {}, setmetatable({}, { __mode = "k" }) -- changed: part -> true, solid before
+    local function findBodies()
+        bodies = {}
+        for _, plr in ipairs(Players:GetPlayers()) do
+            local char = plr ~= LocalPlayer and plr.Character
+            for _, part in ipairs(char and char:GetDescendants() or {}) do
+                if part:IsA("BasePart") then table.insert(bodies, part) end
+            end
+        end
+    end
+    local function solidAgain()
+        for part in pairs(changed) do pcall(function() part.CanCollide = true end) end
+        table.clear(changed)
+    end
+    tabPlayers:addGroup("Protection", true):addToggle("Anti-Fling", "Other players can't push you or launch you across the map. You walk through them.", false, function(v)
+        on = v
+        if v then findBodies() else solidAgain() end
+    end, "antiFling")
+    UI:loop(0.5, function() if on then findBodies() end end)
+    UI:track(RunService.Stepped:Connect(function() -- right before the physics, because Roblox makes bodies solid again all the time
+        if not on then return end
+        for _, part in ipairs(bodies) do
+            if part.CanCollide then
+                part.CanCollide = false
+                changed[part] = true
+            end
+        end
+    end))
+    UI:onUnload(function()
+        on = false
+        solidAgain()
+    end)
+end
 
 local pick = tabPlayers:addGroup("One Player", true)
 local target, watching
@@ -463,6 +500,39 @@ places:addButtonRow("Places", "Save where you stand and go back later.", {
         end, { confirmText = "Delete", style = "danger" })
     end },
 })
+-- Where you died. After a fall out of the map that is the last ground you stood on, or you would fall again
+do
+    local diedAt, ground, noted = nil, nil, nil -- noted: the character whose death is known
+    local function tooLow(pos) return pos.Y < workspace.FallenPartsDestroyHeight + 60 end
+    local function note(char, onlyFalls)
+        if noted == char then return end
+        local root = char:FindFirstChild("HumanoidRootPart")
+        local at = root and realCFrame(root)
+        local fell = not at or tooLow(at.Position) or at.Position.Y ~= at.Position.Y
+        if onlyFalls and not fell then return end -- the game gave you a new character, you didn't die
+        noted = char
+        if not fell then diedAt = at elseif ground then diedAt = ground end
+    end
+    local function follow(char)
+        ground = nil
+        local hum = char:WaitForChild("Humanoid", 15)
+        if hum and UI:isAlive() then UI:track(hum.Died:Connect(function() note(char) end)) end
+    end
+    UI:track(LocalPlayer.CharacterAdded:Connect(follow))
+    UI:track(LocalPlayer.CharacterRemoving:Connect(function(char) note(char, true) end))
+    if LocalPlayer.Character then task.spawn(follow, LocalPlayer.Character) end
+    UI:loop(0.25, function()
+        local _, hum, root = parts()
+        if hum and hum.FloorMaterial ~= Enum.Material.Air and not tooLow(realCFrame(root).Position) then ground = realCFrame(root) end
+    end)
+    places:addButton("Back to Where You Died", "After a fall: the last ground you stood on.", "Go Back", function()
+        if not diedAt then return UI:notify("Nowhere to go", "You haven't died since this hub opened.", "info") end
+        local look = diedAt.LookVector
+        local flat = Vector3.new(look.X, 0, look.Z)
+        local at = diedAt.Position + Vector3.new(0, 2, 0)
+        moveTo(flat.Magnitude > 0.01 and CFrame.lookAt(at, at + flat) or CFrame.new(at))
+    end, "accent")
+end
 local clickGo = false
 switches.clickGo = places:addToggle("Ctrl + Click to Go", "Hold Ctrl and click where you want to be.", false, function(on) clickGo = on end, "clickGo")
 UI:track(UserInputService.InputBegan:Connect(function(input, used)
@@ -585,11 +655,11 @@ local function stopFreecam()
     holdKeep.restore()
     UserInputService.MouseBehavior = Enum.MouseBehavior.Default
 end
-camera:addToggle("Freecam", "WASD to move, Space or E up, Ctrl or Q down. Hold the right mouse button to look around.", false, function(on)
+local freeSwitch = camera:addToggle("Freecam", "WASD to move, Space or E up, Ctrl or Q down. Hold the right mouse button to look around.", false, function(on)
     freeOn = on
     if not on then stopFreecam() end
 end)
-camera:addSlider("Freecam Speed", "Studs per second.", 10, 500, freeSpeed, function(v) freeSpeed = v end, { flag = "freecamSpeed" })
+UI:foldUnder(freeSwitch, camera:addSlider("Freecam Speed", "Studs per second.", 10, 500, freeSpeed, function(v) freeSpeed = v end, { flag = "freecamSpeed" }))
 switches.zoom = camera:addToggle("Unlimited Zoom", "Zoom out as far as you like, also in first person games.", false, function(on)
     if not on then return zoomKeep.restore() end
     zoomKeep.set(LocalPlayer, "CameraMode", Enum.CameraMode.Classic)
@@ -634,7 +704,7 @@ switches.fovOn = view:addToggle("Field of View", "Keeps your view as wide as the
     fovOn = on
     if not on then fovKeep.restore() end
 end, "fovOn")
-view:addSlider("Width", "Roblox starts at 70.", 40, 120, fov, function(v) fov = v end, { flag = "fov" })
+UI:foldUnder(switches.fovOn, view:addSlider("Width", "Roblox starts at 70.", 40, 120, fov, function(v) fov = v end, { flag = "fov" }))
 UI:track(RunService.RenderStepped:Connect(function()
     if bright then
         lightKeep.set(Lighting, "Brightness", 2)
@@ -693,7 +763,7 @@ end
 
 local servers = tabServer:addGroup("Servers", true)
 local function travel(how, opts)
-    local ok, src = pcall(function() return game:HttpGet("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.12/addons/serverhop.lua") end)
+    local ok, src = pcall(function() return game:HttpGet("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.13/addons/serverhop.lua") end)
     local fn = ok and loadstring(src)
     if not fn then return UI:notify("Could not hop", "The hop helper did not download. Try again.", "danger") end
     opts.autoExecUrl = reload and HUB_URL or nil
@@ -893,27 +963,28 @@ stay = netStay:addToggle("Stay Behind", "Others keep seeing you here while you w
         stayAt = nil
     end
 end, "netStay")
-netStay:addToggle("Bring Me Back", "Puts you back there when you switch it off. Off: others see you jump to where you are.", true, function(on) bringBack = on end, "netBack")
+UI:foldUnder(stay, netStay:addToggle("Bring Me Back", "Puts you back there when you switch it off. Off: others see you jump to where you are.", true, function(on) bringBack = on end, "netBack"))
 
 local netOffset = tabNet:addGroup("Offset", true)
-netOffset:addToggle("Offset", "Others see you next to where you really are.", false, function(on)
+local offsetSwitch = netOffset:addToggle("Offset", "Others see you next to where you really are.", false, function(on)
     offsetOn, offLook = on, nil
     if on then canStart() end
 end, "netOffset")
-netOffset:addSlider("Up", "Below 0 is down.", -100, 100, offY, function(v) offY = v end, { suffix = " studs", flag = "netUp" })
-netOffset:addSlider("Right", "Below 0 is left.", -100, 100, offX, function(v) offX = v end, { suffix = " studs", flag = "netRight" })
-netOffset:addSlider("Ahead", "Below 0 is behind you.", -100, 100, offZ, function(v) offZ = v end, { suffix = " studs", flag = "netAhead" })
-netOffset:addToggle("Turn With Me", "Off: right and ahead stay the way you faced when you switched Offset on, so you don't swing around when you turn.", false, function(on)
-    offTurns, offLook = on, nil
-end, "netTurn")
-netOffset:addToggle("Follow the Ground", "Goes up and down with the ground at that spot. Set Up to 0 to stand on it.", true, function(on) offGround = on end, "netGround")
+UI:foldUnder(offsetSwitch,
+    netOffset:addSlider("Up", "Below 0 is down.", -100, 100, offY, function(v) offY = v end, { suffix = " studs", flag = "netUp" }),
+    netOffset:addSlider("Right", "Below 0 is left.", -100, 100, offX, function(v) offX = v end, { suffix = " studs", flag = "netRight" }),
+    netOffset:addSlider("Ahead", "Below 0 is behind you.", -100, 100, offZ, function(v) offZ = v end, { suffix = " studs", flag = "netAhead" }),
+    netOffset:addToggle("Turn With Me", "Off: right and ahead stay the way you faced when you switched Offset on, so you don't swing around when you turn.", false, function(on)
+        offTurns, offLook = on, nil
+    end, "netTurn"),
+    netOffset:addToggle("Follow the Ground", "Goes up and down with the ground at that spot. Set Up to 0 to stand on it.", true, function(on) offGround = on end, "netGround"))
 
 local netLag = tabNet:addGroup("Fake Lag", true)
-netLag:addToggle("Fake Lag", "Others see you move in jumps. Does nothing while you stay behind.", false, function(on)
+local lagSwitch = netLag:addToggle("Fake Lag", "Others see you move in jumps. Does nothing while you stay behind.", false, function(on)
     lagOn, lagAt = on, nil
     if on then canStart() end
 end, "netLag")
-netLag:addSlider("Time Between Jumps", "How long you stand still for others.", 0.1, 3, lagTime, function(v) lagTime = v end, { step = 0.1, suffix = " s", flag = "netLagTime" })
+UI:foldUnder(lagSwitch, netLag:addSlider("Time Between Jumps", "How long you stand still for others.", 0.1, 3, lagTime, function(v) lagTime = v end, { step = 0.1, suffix = " s", flag = "netLagTime" }))
 
 local netGhost = tabNet:addGroup("Server Ghost", true)
 local function dropGhost()
@@ -1049,6 +1120,7 @@ local fpsSlider = perf:addSlider("Frames per Second", "15 to 30 is enough for fa
     fps = v
     if fpsOn then applyFps() end
 end, { flag = "fps" })
+UI:foldUnder(fpsSwitch, fpsSlider)
 if not setCap then
     fpsSwitch.setEnabled(false)
     fpsSlider.setEnabled(false)
@@ -1206,7 +1278,7 @@ Build a Yoki hub for the Roblox game "{NAME}".
 
 ## How to build it
 - Read this page first and follow it. It has the steps, the rules, ready-made parts and the tests: https://raw.githubusercontent.com/Qryptic0/universal-hub/main/AGENTS.md
-- Then read the one page about the library, not library.lua: https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.12/docs/AI_CHEATSHEET.md
+- Then read the one page about the library, not library.lua: https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.13/docs/AI_CHEATSHEET.md
 - Start from https://raw.githubusercontent.com/Qryptic0/universal-hub/main/template.lua and name the file {FILE}
 - If you can't open these links, tell me. Don't guess what is in them.
 - What a remote takes is only known where the notes have a recording. Compare its examples to see what changes each time. Don't guess the others: look them up in the game's scripts if you can, or tell me what to record.

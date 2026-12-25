@@ -1,6 +1,6 @@
 # Yoki: guide for AI
 
-Yoki is one Roblox script that loads a hub for the game you are in, and a default hub everywhere else. Read this page before you add or change a hub. You need one more page, the library's: https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.12/docs/AI_CHEATSHEET.md (never read `library.lua`, it is huge).
+Yoki is one Roblox script that loads a hub for the game you are in, and a default hub everywhere else. Read this page before you add or change a hub. You need one more page, the library's: https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.13/docs/AI_CHEATSHEET.md (never read `library.lua`, it is huge).
 
 ## Files
 
@@ -42,6 +42,7 @@ No access to this repo? Then give the user the whole script in one file, and the
 - `configFolder` is unique per hub. The script ends with `tabSettings:addSettingsPreset()`, `UI:applyAutoLoad()`, `return UI`.
 - Theme `obsidian`, tabs under Main, World and Misc. Short, plain descriptions that say what happens, without technical words.
 - The number of requests per second stays near what a player could do.
+- Put settings that only matter while a switch is on under it: `UI:foldUnder(switch, slider, ...)`. Not the ones someone must choose first.
 
 ## The kit
 

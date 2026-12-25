@@ -12,8 +12,9 @@ do -- a small 3D world for the simulator
     C.__mul = function(a, b) return cf(a.Position + b.Position) end; C.__add = function(a, b) return cf(a.Position + b) end
     C.__eq = function(a, b) return a.Position == b.Position end; CFrame = { fromOrientation = function(p, y) YAW = y; return cf(v3()) end, new = function(x, y, z) return cf(v3(x, y, z)) end }
     local function enum(n, l) local e = {}; for w in l:gmatch("%S+") do e[w] = setmetatable({ Name = w, Value = 0, EnumType = n }, { __t = "EnumItem", __tostring = function() return n .. "." .. w end }) end; rawset(Enum, n, e) end
+    enum("Material", "Air Grass Plastic")
     enum("HumanoidStateType", "Jumping"); enum("OrientationAlignmentMode", "OneAttachment TwoAttachment"); enum("HighlightDepthMode", "AlwaysOnTop Occluded"); enum("RaycastFilterType", "Exclude Include")
-    CLASS.Humanoid = { WalkSpeed = 16, JumpPower = 50, JumpHeight = 7.2, UseJumpPower = true, Health = 80, MaxHealth = 100, PlatformStand = false, MoveDirection = v3(), Sit = false }
+    CLASS.Humanoid = { WalkSpeed = 16, JumpPower = 50, JumpHeight = 7.2, UseJumpPower = true, Health = 80, MaxHealth = 100, PlatformStand = false, MoveDirection = v3(), Sit = false, FloorMaterial = Enum.Material.Grass }
     enum("MouseBehavior", "Default LockCurrentPosition"); enum("CameraType", "Custom Scriptable"); enum("CreatorType", "User Group"); enum("CameraMode", "Classic LockFirstPerson"); enum("QualityLevel", "Automatic Level01"); enum("ConnectionError", "OK DisconnectLuaKick DisconnectEvicted DisconnectDuplicatePlayer TeleportFailure"); CLASS.Part = { Anchored = false, CanCollide = true, CFrame = CFrame.new(), AssemblyLinearVelocity = v3() }; CLASS.Model = {}; CLASS.Attachment = {}
     CLASS.LinearVelocity = { MaxForce = 0, VectorVelocity = v3() }; CLASS.AlignOrientation = { Mode = Enum.OrientationAlignmentMode.TwoAttachment, RigidityEnabled = false, CFrame = CFrame.new() }
     CLASS.Highlight = { FillTransparency = .5, OutlineTransparency = 0, DepthMode = Enum.HighlightDepthMode.Occluded, Enabled = true, FillColor = Color3.new(), OutlineColor = Color3.new() }

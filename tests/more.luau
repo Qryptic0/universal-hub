@@ -51,7 +51,7 @@ do
     enum("PathWaypointAction", "Walk Jump")
     enum("HumanoidRigType", "R6 R15")
     enum("MouseBehavior", "Default LockCenter LockCurrentPosition")
-    enum("Material", "Plastic Neon Sand Water Grass")
+    enum("Material", "Air Plastic Neon Sand Water Grass")
     OverlapParams = { new = function() return {} end }
     CLASS.UserInputService.MouseBehavior = Enum.MouseBehavior.Default
 

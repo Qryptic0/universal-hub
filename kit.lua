@@ -8,7 +8,7 @@
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local RAW = "https://raw.githubusercontent.com/Qryptic0/"
 local HUB_URL, DEFAULT_URL = RAW .. "universal-hub/main/hub.lua", RAW .. "universal-hub/main/universal.lua"
-local HOP_URL = RAW .. "cool-gui/refs/tags/v3.12/addons/serverhop.lua"
+local HOP_URL = RAW .. "cool-gui/refs/tags/v3.13/addons/serverhop.lua"
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -99,7 +99,8 @@ return function(UI)
         local row = kit.toggle(group, "Walk Speed", opts.desc or "Keeps your speed at the number below.", "speedOn", false, function(on)
             if not on then keep.restore() end
         end)
-        group:addSlider("Speed", ("Normal is %d."):format(opts.normal or 16), opts.normal or 16, opts.max or 100, speed, function(v) speed = v end, { flag = "speed" })
+        local slider = group:addSlider("Speed", ("Normal is %d."):format(opts.normal or 16), opts.normal or 16, opts.max or 100, speed, function(v) speed = v end, { flag = "speed" })
+        if UI.foldUnder then UI:foldUnder(row, slider) end -- since cool-gui v3.13
         UI:track(RunService.Heartbeat:Connect(function()
             if not kit.on.speedOn then return end
             local _, hum = kit.parts()
@@ -145,7 +146,8 @@ return function(UI)
         local row = kit.toggle(group, "Fly", opts.desc or "WASD to steer, Space or E up, Ctrl or Q down.", "fly", false, function(on)
             if not on then stop() end
         end)
-        group:addSlider("Fly Speed", "Studs per second.", 10, opts.max or 400, flySpeed, function(v) flySpeed = v end, { flag = "flySpeed" })
+        local slider = group:addSlider("Fly Speed", "Studs per second.", 10, opts.max or 400, flySpeed, function(v) flySpeed = v end, { flag = "flySpeed" })
+        if UI.foldUnder then UI:foldUnder(row, slider) end
         UI:track(RunService.RenderStepped:Connect(function()
             if not kit.on.fly then return stop() end
             local _, hum, root = kit.parts()
