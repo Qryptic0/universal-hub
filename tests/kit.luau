@@ -87,6 +87,29 @@ local function marks()
 end
 local n, text = marks()
 check("shows the other player", n == 1 and text:find("studs") ~= nil, text)
+check("health goes to red", text:find("80%%</font>") ~= nil, text)
+other.DisplayName = "<b>&"
+run(.5)
+check("odd names stay readable", select(2, marks()):find("&lt;b&gt;&amp;", 1, true) ~= nil, select(2, marks()))
+local crowd, many = kit.markers(), {}
+for i = 1, 40 do
+    many[i] = Instance.new("Part")
+    many[i].Parent = workspace
+    many[i].CFrame = CFrame.new(1000 - i * 10, 0, 0) -- the last one is closest
+    crowd.set(many[i], many[i], "Part " .. i, Color3.new(1, 1, 1))
+end
+run(1)
+local glowing, closest, farthest = 0, false, false
+for _, d in ipairs(UI.ScreenGui:GetDescendants()) do
+    if d.ClassName == "Highlight" and d.Enabled then
+        glowing += 1
+        if d.Adornee == many[40] then closest = true end
+        if d.Adornee == many[1] then farthest = true end
+    end
+end
+check("25 glows in total, the closest ones", glowing == 25 and closest and not farthest, glowing)
+crowd.clear()
+for _, part in ipairs(many) do part:Destroy() end
 theirs:Destroy()
 other.Character = nil
 run(.5)

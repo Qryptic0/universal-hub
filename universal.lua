@@ -18,7 +18,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Yoki",
     subtitle     = "Any game",
-    version      = "v1.15",
+    version      = "v1.16",
     glyph        = "Y",
     configFolder = "UniversalHub",
     perPlace     = true, -- a speed that is fine in one game can get you kicked in another
@@ -305,6 +305,7 @@ UI:track(promptService.PromptHidden:Connect(function(prompt) promptsNear[prompt]
 local esp = tabPlayers:addGroup("See Players", true)
 local espOn, espOutline, espTeam, espRange, espColor = false, true, true, 2000, Color3.fromRGB(110, 162, 255)
 local tags, espHolder = {}, nil
+local GLOWS = 25 -- Roblox shows about 31 glows at a time and drops the rest at random, so only the closest get one
 local function dropTag(plr)
     local t = tags[plr]
     if not t then return end
@@ -322,15 +323,18 @@ local function makeTag(plr)
     board.AlwaysOnTop, board.Size, board.StudsOffset = true, UDim2.fromOffset(200, 34), Vector3.new(0, 3.2, 0)
     local text = Instance.new("TextLabel")
     text.BackgroundTransparency, text.Size, text.Font, text.TextSize = 1, UDim2.fromScale(1, 1), Enum.Font.GothamMedium, 13
-    text.TextStrokeTransparency, text.TextYAlignment = 0.4, Enum.TextYAlignment.Bottom
+    text.TextStrokeTransparency, text.TextYAlignment, text.RichText = 0.4, Enum.TextYAlignment.Bottom, true
     text.Parent = board
     local glow = Instance.new("Highlight")
     glow.FillTransparency, glow.OutlineTransparency, glow.DepthMode = 0.75, 0, Enum.HighlightDepthMode.AlwaysOnTop
+    glow.Enabled = false -- until it is known who is closest
     board.Parent, glow.Parent = espHolder, espHolder
     tags[plr] = { board = board, text = text, glow = glow }
     return tags[plr]
 end
+local function healthColor(part) return Color3.fromHSV(math.clamp(part, 0, 1) * 0.33, 0.75, 1):ToHex() end -- green, yellow, red
 local function drawTags()
+    local near = {}
     local _, _, me = parts()
     local cam = workspace.CurrentCamera
     local from = me and realCFrame(me).Position or (cam and cam.CFrame.Position)
@@ -344,19 +348,23 @@ local function drawTags()
             local color = espTeam and plr.Team and plr.TeamColor.Color or espColor
             local health = hum and hum.MaxHealth > 0 and math.floor(hum.Health / hum.MaxHealth * 100 + 0.5) or 0
             t.board.Adornee, t.text.TextColor3 = root, color
-            t.text.Text = ("%s\n%d studs · %d%%"):format(plr.DisplayName, away, health)
-            t.glow.Adornee, t.glow.Enabled = char, espOutline
+            local name = plr.DisplayName:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;")
+            t.text.Text = ("%s\n%d studs · <font color=\"#%s\">%d%%</font>"):format(name, away, healthColor(health / 100), health)
+            t.glow.Adornee = char
+            table.insert(near, { away = away, glow = t.glow })
             t.glow.FillColor, t.glow.OutlineColor = color, color
         else
             dropTag(plr)
         end
     end
+    table.sort(near, function(a, b) return a.away < b.away end)
+    for i, item in ipairs(near) do item.glow.Enabled = espOutline and i <= GLOWS end
 end
 switches.esp = esp:addToggle("Show Players", "Name, distance and health through walls.", false, function(on)
     espOn = on
     if on then drawTags() else clearTags() end
 end, "esp")
-esp:addToggle("Outline", "Glow around each player.", true, function(on) espOutline = on end, "espOutline")
+esp:addToggle("Outline", "Glow around the closest 25 players.", true, function(on) espOutline = on end, "espOutline")
 esp:addToggle("Team Colors", "Uses your color below when a game has no teams.", true, function(on) espTeam = on end, "espTeam")
 esp:addColorPicker("Color", "For players without a team.", espColor, function(c) espColor = c end, "espColor")
 esp:addSlider("Range", "Hides players farther away.", 100, 10000, espRange, function(v) espRange = v end, { step = 100, suffix = " studs", flag = "espRange" })

@@ -177,13 +177,30 @@ return function(UI)
     end
 
     -- === SEEING THINGS THROUGH WALLS ===
-    -- For anything in the map: m.set(object, part, text, color), m.drop(object), m.clear(), m.keep({ [object] = true }) drops the rest
+    -- For anything in the map: m.set(object, part, text, color, health?), m.drop(object), m.clear(), m.keep({ [object] = true }) drops the rest
+    -- health is optional, from 0 to 1. It is added as a percentage that goes from green to red.
+    local GLOWS = 25 -- Roblox shows about 31 glows at a time and drops the rest at random, so only the closest get one
+    local all, watching = {}, false -- every marker of this hub -> true
+    local function shareGlows()
+        local cam, list = workspace.CurrentCamera, {}
+        local from = cam and cam.CFrame.Position or Vector3.zero
+        for t in pairs(all) do
+            local ok, at = pcall(function() return t.part:IsA("BasePart") and t.part.Position or t.part:GetPivot().Position end)
+            table.insert(list, { t = t, away = ok and (at - from).Magnitude or math.huge })
+        end
+        table.sort(list, function(a, b) return a.away < b.away end)
+        for i, item in ipairs(list) do item.t.glow.Enabled = i <= GLOWS end
+    end
     function kit.markers()
+        if not watching then
+            watching = true
+            UI:loop(0.3, function() if next(all) then shareGlows() end end)
+        end
         local tags, holder, m = {}, nil, {}
         function m.drop(obj)
             local t = tags[obj]
             if not t then return end
-            tags[obj] = nil
+            tags[obj], all[t] = nil, nil
             t.board:Destroy()
             t.glow:Destroy()
         end
@@ -195,7 +212,7 @@ return function(UI)
                 if not wanted[obj] then m.drop(obj) end
             end
         end
-        function m.set(obj, part, text, color)
+        function m.set(obj, part, text, color, health)
             local t = tags[obj]
             if not t then
                 if not holder then
@@ -206,12 +223,18 @@ return function(UI)
                 board.AlwaysOnTop, board.Size, board.StudsOffset = true, UDim2.fromOffset(200, 34), Vector3.new(0, 3.2, 0)
                 label.BackgroundTransparency, label.Size, label.Font, label.TextSize = 1, UDim2.fromScale(1, 1), Enum.Font.GothamMedium, 13
                 label.TextStrokeTransparency, label.TextYAlignment, label.Parent = 0.4, Enum.TextYAlignment.Bottom, board
-                glow.FillTransparency, glow.OutlineTransparency, glow.DepthMode = 0.75, 0, Enum.HighlightDepthMode.AlwaysOnTop
+                label.RichText = true
+                glow.FillTransparency, glow.OutlineTransparency, glow.DepthMode, glow.Enabled = 0.75, 0, Enum.HighlightDepthMode.AlwaysOnTop, false
                 board.Parent, glow.Parent = holder, holder
                 t = { board = board, label = label, glow = glow }
-                tags[obj] = t
+                tags[obj], all[t] = t, true
             end
-            t.board.Adornee, t.glow.Adornee = part, obj
+            t.part, t.board.Adornee, t.glow.Adornee = part, part, obj
+            text = tostring(text):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;")
+            if health then
+                health = math.clamp(health, 0, 1)
+                text ..= (" · <font color=\"#%s\">%d%%</font>"):format(Color3.fromHSV(health * 0.33, 0.75, 1):ToHex(), health * 100 + 0.5)
+            end
             t.label.Text, t.label.TextColor3 = text, color
             t.glow.FillColor, t.glow.OutlineColor = color, color
         end
@@ -233,8 +256,8 @@ return function(UI)
                 if opts.color then color = opts.color(plr) end
                 if root and hum and color then
                     seen[char] = true
-                    local away = me and (" · %d studs"):format((root.Position - me.Position).Magnitude) or ""
-                    marks.set(char, root, ("%s\n%d health%s"):format(plr.DisplayName, hum.Health, away), color)
+                    local away = me and ("%d studs"):format((root.Position - me.Position).Magnitude) or ""
+                    marks.set(char, root, plr.DisplayName .. "\n" .. away, color, hum.MaxHealth > 0 and hum.Health / hum.MaxHealth or 0)
                 end
             end
             marks.keep(seen)

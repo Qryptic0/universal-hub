@@ -56,7 +56,7 @@ local kit = loadstring(download("https://raw.githubusercontent.com/Qryptic0/univ
 | `kit.parts()` | `char, humanoid, root`, or `nil` while dead |
 | `kit.moveTo(cframe)` | Puts you there. Returns whether it could |
 | `kit.override()` | `o.set(obj, prop, value)` and `o.restore()`: changes that are put back |
-| `kit.markers()` | `m.set(obj, part, text, color)`, `m.drop(obj)`, `m.keep(set)`, `m.clear()`: labels through walls for anything |
+| `kit.markers()` | `m.set(obj, part, text, color, health?)`, `m.drop(obj)`, `m.keep(set)`, `m.clear()`: labels through walls for anything. `health` (0 to 1) is shown from green to red. Only the closest 25 glow, because Roblox shows about 31 |
 | `kit.players(group, { color = fn(plr) }?)` | Show Players switch, flag `esp`. `color` may return `nil` to leave someone out |
 | `kit.walkSpeed(group, { normal, max, default, desc }?)` | Flags `speedOn`, `speed` |
 | `kit.fly(group, { max, default, desc }?)` | Flags `fly`, `flySpeed` |
