@@ -1977,7 +1977,7 @@ end)()
             return
         end
         local ok, src = pcall(function() return game:HttpGet(DEFAULT_HUB, true) end)
-        local fn = ok and loadstring(src, "=Universal Hub")
+        local fn = ok and loadstring(src, "=Yoki")
         if not fn then return UI:notify("Could not open", "The default hub did not download. Try again.", "danger") end
         fn()
     end)

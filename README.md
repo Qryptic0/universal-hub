@@ -1,6 +1,6 @@
-# Universal Hub
+# Yoki
 
-One script for every Roblox game. It loads the hub made for the game you are in, and a default hub everywhere else.
+**No key, just yoink.** One script for every Roblox game. It loads the hub made for the game you are in, and a default hub everywhere else.
 
 ```lua
 loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/universal-hub/main/hub.lua", true))()
@@ -28,14 +28,18 @@ Keep the `true`: without it Roblox reuses the copy it downloaded earlier until y
 | `murder_mystery_2.lua` | Hub for Murder Mystery 2: see every role, murderer alarm and dodge, dropped gun, auto coins, speed, jump and fly |
 | `tower_of_hell.lua` | Hub for Tower of Hell: climb to the goal, skip a section, free gear, no kill bricks, speed, extra jumps and fly |
 | `universal.lua` | The default hub, made with [Cool GUI](https://github.com/Qryptic0/cool-gui) |
+| `kit.lua` | Parts that new hubs share: speed, fly, markers through walls, server hop |
+| `template.lua` | A small working hub to start a new one from |
+| `AGENTS.md` | The guide for an AI that adds or changes a hub. `CLAUDE.md` points to it |
+| `tests/run.py` | Tries every hub without Roblox: `python tests/run.py` |
 
 ## Give a game its own hub
 
 1. Join the game and play for a moment. The default hub opens.
 2. Open **New Hub** and type what the hub should do (optional).
 3. Optional: use **Record Actions** to show the AI what the game sends. Type what you will do, switch on *Record*, do it a few times and switch it off.
-4. Press **Copy** next to *Copy Prompt* and paste it into your AI. The prompt has the rules for Cool GUI and notes about the game: your stats, tools, the map and its remotes. Other players are left out.
-5. Upload the finished script and add the game to `GAMES` in `hub.lua`. *Copy Line for hub.lua* gives you the line, you fill in `url`:
+4. Press **Copy** next to *Copy Prompt* and paste it into your AI. The prompt points to `AGENTS.md`, which has the steps, rules and shared parts, and has notes about the game: your stats, tools, the map, its modules and its remotes. Other players are left out.
+5. Upload the finished script and add the game to `GAMES` in `hub.lua`. *Copy Line for hub.lua* gives you the line, with the address the script gets when you upload it under the suggested name:
 
 ```lua
 local GAMES = {

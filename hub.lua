@@ -1,4 +1,4 @@
--- Universal Hub: run this one script everywhere. It loads the right hub for the game you are in,
+-- Yoki: run this one script everywhere. It loads the right hub for the game you are in,
 -- and the default hub (universal.lua) in every other game.
 --
 --   loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/universal-hub/main/hub.lua", true))()
@@ -6,7 +6,7 @@
 -- The "true" matters: without it Roblox hands out the first copy it downloaded until you close the game, so you miss updates.
 
 -- === YOUR GAMES ===
--- To add one: join the game, open the default hub > New Hub > "Copy Line for hub.lua", paste it here and fill in the url.
+-- To add one: join the game, open the default hub > New Hub > "Copy Line for hub.lua", paste it here. The url in it is where the script must be uploaded.
 -- The number is the GameId. It is the same in every place of a game, unlike the PlaceId.
 -- "has" is optional: switches of the default hub (their flag names) that this hub has too. They stay off while both are open.
 local GAMES = {
@@ -29,7 +29,7 @@ local GAMES = {
         has = { "speedOn", "airJump", "fly", "noclip" } },
 }
 local HUB_URL = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/hub.lua"
-local DEFAULT = { name = "Universal Hub", url = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/universal.lua" }
+local DEFAULT = { name = "Yoki", url = "https://raw.githubusercontent.com/Qryptic0/universal-hub/main/universal.lua" }
 
 -- AutoExec and a queued teleport script can both start this in the same second
 local env = (type(getgenv) == "function" and getgenv()) or _G
@@ -40,9 +40,9 @@ if not game:IsLoaded() then game.Loaded:Wait() end
 while not game:GetService("Players").LocalPlayer do task.wait() end
 
 local function say(text)
-    warn("[Universal Hub] " .. text)
+    warn("[Yoki] " .. text)
     pcall(function()
-        game:GetService("StarterGui"):SetCore("SendNotification", { Title = "Universal Hub", Text = text, Duration = 8 })
+        game:GetService("StarterGui"):SetCore("SendNotification", { Title = "Yoki", Text = text, Duration = 8 })
     end)
 end
 
