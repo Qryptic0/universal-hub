@@ -27,6 +27,7 @@ local GAMES = {
         has = { "speedOn", "fly" } },
     [703124385] = { name = "Tower of Hell", url = "https://raw.githubusercontent.com/Qryptic0/yoki/main/tower_of_hell.lua",
         has = { "speedOn", "airJump", "fly", "noclip" } },
+    [10766845655] = { name = "Piano Rhythm Tiles", url = "https://raw.githubusercontent.com/Qryptic0/yoki/main/piano_rhythm_tiles.lua" },
 }
 local HUB_URL = "https://raw.githubusercontent.com/Qryptic0/yoki/main/hub.lua"
 local DEFAULT = { name = "Yoki", url = "https://raw.githubusercontent.com/Qryptic0/yoki/main/universal.lua" }

@@ -27,6 +27,7 @@ Keep the `true`: without it Roblox reuses the copy it downloaded earlier until y
 | `call_of_mini_zombies_2.lua` | Hub for Call of Mini Zombies 2: gun mods, aim at zombies, auto shoot, safe spot, zombie ESP, speed and field of view |
 | `murder_mystery_2.lua` | Hub for Murder Mystery 2: see every role, murderer alarm and dodge, dropped gun, auto coins, speed, jump and fly |
 | `tower_of_hell.lua` | Hub for Tower of Hell: climb to the goal, skip a section, free gear, no kill bricks, speed, extra jumps and fly |
+| `piano_rhythm_tiles.lua` | Hub for Piano Rhythm Tiles: an auto player for every song and mode, with hold notes and doubles. Duels only when you switch that on |
 | `universal.lua` | The default hub, made with [Cool GUI](https://github.com/Qryptic0/cool-gui) |
 | `kit.lua` | Parts that new hubs share: speed, fly, markers through walls, server hop |
 | `template.lua` | A small working hub to start a new one from |

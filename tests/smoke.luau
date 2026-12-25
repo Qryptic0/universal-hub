@@ -53,6 +53,11 @@ if type(UI) ~= "table" then
 end
 local why = errors()
 check("opens without errors", not why, why)
+if GAME_TEST then -- the checks of tests/games/<file>.luau
+    GAME_TEST(UI, check)
+    why = errors()
+    check("no errors in the copy of the game", not why, why)
+end
 
 local names = {}
 for flag, value in pairs(UI:getFlags()) do
