@@ -17,7 +17,13 @@ local function thing(name, parent, cf, list, ...) -- a model with one part
     make("Part", "HumanoidRootPart", m, { CFrame = cf })
     return tag(attrs(m, list or {}), ...)
 end
-function M:RequestStreamAroundAsync() end
+local farThing, asked -- something far away that has no parts until the game is asked for its area
+local pivot = M.GetPivot
+function M:GetPivot() return self == farThing and not self:FindFirstChildWhichIsA("BasePart", true) and at(900, 1, 0) or pivot(self) end
+function M:RequestStreamAroundAsync(spot)
+    asked = spot
+    if farThing and (farThing:GetPivot().Position - spot).Magnitude < 200 then make("Part", "HumanoidRootPart", farThing, { CFrame = farThing:GetPivot() }) end
+end
 
 attrs(workspace, { State = "Day", SecondsLeft = 170, StoryDayCounter = 1, Progress = 1, MapRange = 145 })
 local map = make("Folder", "Map", workspace)
@@ -254,6 +260,11 @@ function GAME_TEST(UI, check)
     UI:setFlag("autoFire", true)
     run(8)
     check("feeds the fire", fed == 3 and #items:GetChildren() == 0, fed)
+    farThing = attrs(make("Model", "Oil Barrel", items), { BurnFuel = 25, Interaction = "Item" })
+    local fedBefore = fed
+    run(5)
+    check("asks the game to load far fuel, then burns it", asked and asked.X == 900 and fed == fedBefore + 1, fed)
+    farThing = nil
     UI:setFlag("autoFire", false)
     clean()
 

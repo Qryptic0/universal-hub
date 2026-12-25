@@ -24,7 +24,9 @@
 --   Fortress: 20 farm plots on one spot took 33 seconds. Torches and bear traps are refused on top of each other. Chopping big
 --     trees with a Strong Axe gives about 45 saplings a minute. They come up in the morning when they were
 --     planted 3 minutes before, also 1 stud apart.
---   A Diamond lay in a Jungle chest and could be taken from 512 studs away. Day 50 gave 2 more.
+--   Far things load when the game is asked to (RequestStreamAroundAsync): campfire level 6 after 23 seconds of a fresh match.
+--   All chests of a fresh match (33 to 50) open within 15 seconds, and a bigger campfire does not add any. 819 of them held no Diamond.
+--   A Diamond lay in a Jungle chest and could be taken from 512 studs away. Day 50 gave 2 more and day 99 gave 3.
 --   Six cultists attacked the wall: the only ones inside came through the one hole that was still there. Saplings are also taken on paths.
 --   20 farm plots on one spot: 17 of them were ripe on one morning, and about 100 carrots lay there.
 --   A lightning rod caught a strike right where the player stood.
@@ -47,7 +49,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Survive 99 Nights",
     subtitle     = "Yoki",
-    version      = "v1.5",
+    version      = "v1.6",
     glyph        = "9",
     theme        = "obsidian",
     configFolder = "Survive99Nights",
@@ -529,6 +531,34 @@ function W.toBench()
     while busy > 0 do task.wait() end
     return true
 end
+-- Things far away are only a name until the game loads their area. It does so when asked, the most useful area first.
+local asking = 0
+local function area(at) return ("area %.0f %.0f"):format(at.X / 64, at.Z / 64) end
+UI:loop(0.5, function()
+    local forFire = on("autoFire") and G.level() < TOP_FIRE
+    if asking > 0 or not (forFire or on("autoCraft") and P.next()) then return end
+    local far, home = {}, G.home()
+    for _, item in ipairs(G.list("Items")) do
+        local worth = math.max(forFire and item:GetAttribute("BurnFuel") or 0, (item:GetAttribute("Scrappable") or item:HasTag("CanBeGrinded")) and 1 or 0)
+        if worth > 0 and not W.solid(item) then
+            local at = G.pos(item)
+            -- close to the camp it is not far away but lost
+            if at and flat(at - home).Magnitude > 150 and not skipped(area(at)) then table.insert(far, { at = at, worth = worth, area = area(at) }) end
+        end
+    end
+    table.sort(far, function(a, b) return a.worth > b.worth end)
+    for _, thing in ipairs(far) do
+        if asking >= 3 then break end
+        if not skipped(thing.area) then
+            giveUp(thing.area, 90) -- the whole neighbourhood comes with it
+            asking += 1
+            task.spawn(function()
+                pcall(function() LocalPlayer:RequestStreamAroundAsync(thing.at, 4) end)
+                asking -= 1
+            end)
+        end
+    end
+end)
 function W.fuel() -- the biggest things first
     local wood = on("autoCraft") and P.stillNeeded() or 0
     local list = {}
