@@ -35,7 +35,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Call of Mini Zombies 2",
     subtitle     = "Gun mods, aim and zombie ESP",
-    version      = "v1.5",
+    version      = "v1.6",
     glyph        = "Z",
     theme        = "obsidian",
     configFolder = "CallOfMiniZombies2",
@@ -341,11 +341,32 @@ local function needShots(on)
     if on and not hookShots() then UI:notify("Aim doesn't work here", "The game's shooting code was not found. It may have changed.", "warning") end
 end
 local aimBox = tabAim:addGroup("Aim at Zombies", true)
+local circleOn, circle = false, nil
 aimBox:addToggle("Aim at Zombies", "Your shots turn to the zombie closest to your crosshair. Not for beam guns.", false, function(on)
     aimOn = on
     needShots(on)
 end, "aim")
 aimBox:addSlider("Aim Width", "How far from your crosshair a zombie may be.", 2, 60, aimWidth, function(v) aimWidth = v end, { suffix = "°", flag = "aimWidth" })
+aimBox:addToggle("Show Aim Width", "A circle around your crosshair. Zombies outside it are left alone.", false, function(on) circleOn = on end, "aimCircle")
+UI:track(RunService.RenderStepped:Connect(function()
+    local cam = workspace.CurrentCamera
+    if not (circleOn and aimOn and not versus and cam and gunInHand()) then
+        if circle then circle.Visible = false end
+        return
+    end
+    if not circle then
+        circle = Instance.new("Frame")
+        circle.Name, circle.AnchorPoint, circle.BackgroundTransparency, circle.ZIndex = "AimCircle", Vector2.new(0.5, 0.5), 1, 0
+        local round, line = Instance.new("UICorner"), Instance.new("UIStroke")
+        round.CornerRadius, round.Parent = UDim.new(0.5, 0), circle
+        line.Color, line.Thickness, line.Transparency, line.Parent = Color3.new(1, 1, 1), 1.5, 0.4, circle
+        circle.Parent = UI.ScreenGui
+    end
+    -- the angle of Aim Width, as a distance on the screen. The gun hangs beside the camera, so close by it is not exact
+    local radius = math.tan(math.rad(aimWidth)) / math.tan(math.rad(cam.FieldOfView / 2)) * cam.ViewportSize.Y / 2
+    local at = UserInputService:GetMouseLocation() - game:GetService("GuiService"):GetGuiInset()
+    circle.Position, circle.Size, circle.Visible = UDim2.fromOffset(at.X, at.Y), UDim2.fromOffset(radius * 2, radius * 2), true
+end))
 aimBox:addSlider("Aim Distance", "Farther zombies are left alone.", 20, 500, aimRange, function(v) aimRange = v end, { suffix = " studs", flag = "aimRange" })
 aimBox:addToggle("Aim for the Head", "Many guns do double damage there. Explosive guns always aim at the body.", true, function(on) headOn = on end, "aimHead")
 aimBox:addToggle("Only Headshots", "Never aims at a body, and Auto Shoot waits for a free head. Not for explosive guns.", false, function(on) headOnly = on end, "headOnly")
@@ -407,7 +428,7 @@ local function makeTag(model)
     board.Size, board.StudsOffset, board.AlwaysOnTop = UDim2.fromOffset(180, 34), Vector3.new(0, 3.2, 0), true
     local text = Instance.new("TextLabel")
     text.Size, text.BackgroundTransparency = UDim2.fromScale(1, 1), 1
-    text.Font, text.TextSize, text.TextStrokeTransparency = Enum.Font.GothamBold, 12, 0.4
+    text.Font, text.TextSize, text.TextStrokeTransparency, text.RichText = Enum.Font.GothamBold, 12, 0.4, true
     text.Parent = board
     local glow = Instance.new("Highlight")
     glow.FillTransparency, glow.OutlineTransparency, glow.DepthMode = 0.75, 0, Enum.HighlightDepthMode.AlwaysOnTop
@@ -439,7 +460,9 @@ local function drawZombies()
         local id = model:GetAttribute("ZombieId") or model:GetAttribute("BossId")
         local name = z.boss and (model:GetAttribute("BossType") or "Boss") or model:GetAttribute("ZombieType") or model.Name
         t.board.Adornee = model:FindFirstChild("Head") or z.root
-        t.text.Text = ("%s%s\n%s HP  %d studs"):format(z.boss and "BOSS: " or "", tostring(name), short(z.hum.Health), item.away)
+        local full = z.hum.MaxHealth > 0 and math.clamp(z.hum.Health / z.hum.MaxHealth, 0, 1) or 0
+        local safeName = tostring(name):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;")
+        t.text.Text = ("%s%s\n<font color=\"#%s\">%s HP</font>  %d studs"):format(z.boss and "BOSS: " or "", safeName, Color3.fromHSV(full * 0.33, 0.75, 1):ToHex(), short(z.hum.Health), item.away)
         t.text.TextColor3 = color
         t.glow.Adornee = looks[tostring(id)] or model
         t.glow.Enabled = espGlow and i <= GLOWS
@@ -450,7 +473,7 @@ local function drawZombies()
     end
 end
 local see = tabSee:addGroup("See Zombies", true)
-see:addToggle("See Zombies Through Walls", "Name, health and distance. Bosses are gold.", false, function(on)
+see:addToggle("See Zombies Through Walls", "Name, health and distance. Bosses are gold, health goes from green to red.", false, function(on)
     espOn = on
     drawZombies()
 end, "zombieEsp")
