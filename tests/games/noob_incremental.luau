@@ -133,6 +133,8 @@ local world = make("Folder", "WORLD - 1", make("Folder", "Contents", content))
 make("Part", "FireButtonPart", make("Model", "FireButtonModel", world), { CFrame = CFrame.new(1080, 10, -675) })
 make("Part", "TierButton", make("Model", "TierRollButton", world), { CFrame = CFrame.new(1191, 21, -804) })
 local zones, pads = make("Folder", "RuneZones", content), make("Folder", "Noobs", content)
+local nodes = make("Folder", "StarterTree", make("Folder", "UpgradeTree", content))
+local NODES = { First = V(1008, 15, -789), Second = V(960, 15, -789) }
 make("Part", "_Zone_Rune_Roll", make("Model", "Basic", zones), { CFrame = CFrame.new(1114, 10, -644) })
 make("Part", "_Zone_Buy_Noob", make("Model", "Cooker", pads), { CFrame = CFrame.new(1178, 10, -691) })
 TAGS.TycoonButton = {}
@@ -191,6 +193,7 @@ end
 function answer.ToggleSetting(name) set(not get("EXTRA", "SETTINGS", name), "EXTRA", "SETTINGS", name) end
 function answer.PurchaseUpgradeTreeNode(which, node)
     if which ~= "StarterTree" then table.insert(wrong, which) return end
+    if (NODES[node] - me().CFrame.Position).Magnitude > 36 then table.insert(wrong, node .. " from afar") return end
     if node == "Second" and n("UPGRADE_TREES", which, "First") < 1 then table.insert(wrong, node) return end
     if money("Oof") >= tree[node].cost.cost then
         give("Oof", -tree[node].cost.cost)
@@ -252,6 +255,14 @@ task.spawn(function()
     while true do
         task.wait(1)
         if income > 0 then give("Oof", income) end
+        for name, spot in pairs(NODES) do -- the map loads what is near
+            local close, model = me() and (me().CFrame.Position - spot).Magnitude < 150, nodes:FindFirstChild(name)
+            if close and not model then
+                make("Part", "Main", make("Model", name, nodes), { CFrame = CFrame.new(spot.X, spot.Y, spot.Z) })
+            elseif model and not close then
+                model:Destroy()
+            end
+        end
         if me() then
             local xmas = get("SIMPLE_VALUES", "InChristmasZone")
             local level = n("FEATURES", "PrestigeAmount")
@@ -388,9 +399,11 @@ function GAME_TEST(UI, check)
     check("uses the game's setting for many levels", get("EXTRA", "SETTINGS", "Max UI Tree Upg.") == true and asked("ToggleSetting") == 1)
     set("2", "FEATURES", "PrestigeAmount")
     wallet("Prism", 50)
-    run(5)
+    run(14)
     check("Prism tree: the rest in one request", n("UI_UPGRADE_TREE", "MoreOof") == 3 and asked("BuyUITreeNode") == 3, asked("BuyUITreeNode"))
     check("tree: in the right order", n("UPGRADE_TREES", "StarterTree", "First") == 1 and n("UPGRADE_TREES", "StarterTree", "Second") == 1)
+    run(6)
+    check("tree: walks there and back", at() == "1143 26 -593", at())
     -- a node where Max buys more than is sensible: it must still be bought
     prism.Nodes.TheStart.unlocks = { "MoreOof", "Late", "Steep", "Other" }
     prism.Nodes.Steep = { title = "Steep", cost = { type = "Prism" }, getCost = function(level) return 100 * 30 ^ level end, maxLevel = 9, boost = function(level) return 1.5 ^ level end,
@@ -413,6 +426,26 @@ function GAME_TEST(UI, check)
     UI:setFlag("autoNoobs", false)
     check("Max on noobs", asked("UpgradeNoobMax") >= 1 and n("FEATURES", "NOOBS", "Starter", "Level") > starter + 3, asked("UpgradeNoobMax") .. " " .. n("FEATURES", "NOOBS", "Starter", "Level") - starter)
     set("0", "FEATURES", "PrestigeAmount")
+
+    -- a tree node while you are at the event yourself
+    LP.UPGRADE_TREES.StarterTree:ClearAllChildren()
+    set("2", "FEATURES", "PrestigeAmount")
+    set(true, "SIMPLE_VALUES", "InChristmasZone")
+    me().CFrame = CFrame.new(-15296, 32, 16954)
+    wallet("Oof", 1000)
+    UI:setFlag("autoTree", true)
+    run(8)
+    check("tree: does not pull you out of the event", at() == "-15296 32 16954" and shown("somewhere else") and n("UPGRADE_TREES", "StarterTree", "First") == 0, at())
+    UI:setFlag("autoTree", false)
+    UI:setFlag("autoTycoon", true)
+    run(2)
+    check("tree: forgotten when switched off", not shown("somewhere else"))
+    UI:setFlag("autoTycoon", false)
+    run(1)
+    set(false, "SIMPLE_VALUES", "InChristmasZone")
+    me().CFrame = CFrame.new(1143, 26, -593)
+    set("0", "FEATURES", "PrestigeAmount")
+    run(1)
 
     -- resets
     wallet("Rebirth", 100)

@@ -19,8 +19,11 @@
 --   Gifts go from the sleigh to eight houses, from bell level 15.
 -- Left alone on purpose: everything of Cmdr and the admin panel, everything for Robux or Tickets, chests, potions, dice, the
 --   missed calendar days (they cost Tickets), old events, and the resets of the Christmas event.
--- Tried live (2026-12-25, Prestige 1 and 2): one noob level from afar, the rune spot, the fire button, and this window with its
---   buying plan while sending was blocked. Not tried live: real buying by the hub, every reset, and all other places.
+--   Tree nodes in the world are clicked from at most 36 studs away and only exist near you. From the Christmas event the server
+--   refused them, so the hub walks there first.
+-- Tried live (2026-12-25, Prestige 2): one minute of Smart Buying from the Christmas event. A Fire upgrade and two Prism levels
+--   with one press were bought, both tree nodes were refused, the Prism setting went back. Before that (Prestige 1 and 2): one noob level from afar, the rune spot, the fire button, and this window with its
+--   buying plan while sending was blocked. Not tried live: Max on boards and noobs, walking to a tree, every reset, and all other places.
 
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local shared = env._UniversalHub -- set by hub.lua, which keeps a copy of every download for when GitHub is down
@@ -34,7 +37,7 @@ local LocalPlayer = game:GetService("Players").LocalPlayer
 local UI = CoolGUI.new({
     title        = "Noob Incremental",
     subtitle     = "Yoki",
-    version      = "v1.1",
+    version      = "v1.2",
     glyph        = "N",
     theme        = "obsidian",
     configFolder = "NoobIncremental",
@@ -322,7 +325,7 @@ local function trees(list, only)
                 local boost = node.boost
                 if type(boost) == "function" then boost = boost(level + 1) end
                 offer(list, {
-                    id = tree .. "/" .. name, name = node.title or shown(name), pay = pay, price = lg(cost), level = level, left = 1,
+                    id = tree .. "/" .. name, name = node.title or shown(name), pay = pay, price = lg(cost), level = level, left = 1, tree = tree, node = name,
                     now = function() return num("UPGRADE_TREES", tree, name) end,
                     help = math.max(node.applyBoost and helps(pay, nil, function(p) node.applyBoost(p, true, boost) end) or 0, UNKNOWN),
                     buy = function() send("PurchaseUpgradeTreeNode", tree, name) end,
@@ -486,13 +489,25 @@ local function amount(item, money, cap, rival)
     if fine and levels > 1 and item.max then return "max", sum end
     return math.clamp(good, 1, 5)
 end
+-- Tree nodes are bought by clicking them, so from close by. This says where to go for one
+local visit = { can = function() return false end } -- main / xmas -> the node to walk to; can() is set below, with the places
+local function treeSpot(item) -- where it is, and whether that is the node itself (nodes load when you come closer)
+    local folder = workspace:FindFirstChild("__GAME_CONTENT")
+    folder = folder and folder:FindFirstChild("UpgradeTree")
+    folder = folder and folder:FindFirstChild(item.tree)
+    local node = folder and folder:FindFirstChild(item.node)
+    if node then return node:GetPivot().Position, true end
+    node = folder and folder:FindFirstChildWhichIsA("Model")
+    if node then return node:GetPivot().Position, false end
+    if item.tree == "StarterTree" or item.tree == "TycoonTree" or item.tree == "FarmTree" then return Vector3.new(1008, 15, -789), false end
+end
 local spree -- for requests: at most this many per second
 local function shop()
     settle()
     plan = {}
     local list, saving = offers(), {}
     local goal = on.autoPrestige and prestigePrice()
-    spree = 12
+    spree, visit.main, visit.xmas, visit.wait = 12, nil, nil, nil
     for currency, items in pairs(list) do
         local money, best = have(currency), items[1]
         local limit, canPay = math.huge, best.price <= money
@@ -511,7 +526,22 @@ local function shop()
                 if item ~= best then share = canPay and math.max(best.price - 1, money - 1.3) or best.price - (wait4(currency, best.price) > 120 and 0.6 or 1.3) end
                 local rival = best
                 if item == best then rival = items[i + 1] end
-                local many, sum = amount(item, money, math.min(share, limit), rival)
+                local many, sum
+                local spot, exact
+                if item.tree and item.price <= share then spot, exact = treeSpot(item) end
+                local _, _, root = kit.parts()
+                if item.tree and item.price <= share and not (exact and root and (root.Position - spot).Magnitude < 25) then
+                    many = 0
+                    local side = item.tree == "ChristmasTree" and "xmas" or "main"
+                    if spot and visit.can(side) then
+                        visit[side] = visit[side] or item
+                        money = minus(money, item.price) -- keep it for when you are there
+                    else
+                        visit.wait = visit.wait or item.name
+                    end
+                else
+                    many, sum = amount(item, money, math.min(share, limit), rival)
+                end
                 for step = 1, many == "max" and 1 or many do
                     if not pcall(item.buy, many == "max") then break end
                     waiting[item.id] = { item = item, at = os.clock() }
@@ -543,6 +573,7 @@ UI:loop(1, function() -- one loop for all buying switches, so they don't spend e
     local any = false
     for _, flag in ipairs(BUYERS) do any = any or on[flag] end
     if not any then
+        visit.main, visit.xmas, visit.wait = nil, nil, nil
         if buying then buying, plan = false, {} info.set("saving", "Nothing") end
         return
     end
@@ -554,7 +585,7 @@ local smart = tabBuy:addGroup("Smart Buying", true)
 smart:addLabel("Buys what helps most for its price, as many levels at once as makes sense, and saves up when something better is close. Skips what you have not unlocked.")
 kit.toggle(smart, "Upgrade Boards", "Oof, Rebirth, Fire, Blaze, Cash and every board you unlock later.", "autoBuy", false)
 kit.toggle(smart, "Noobs", "Levels up your noobs. Walks to the pad of a new noob when you can pay for it.", "autoNoobs", false)
-kit.toggle(smart, "Upgrade Trees", "The trees in the world, such as the Starter and Tycoon tree. Not the ones of old events.", "autoTree", false)
+kit.toggle(smart, "Upgrade Trees", "The trees in the world, such as the Starter and Tycoon tree. Walks to them, because you can only buy there.", "autoTree", false)
 local prismRow = kit.toggle(smart, "Prism Tree", "Spends your Prism on the tree on your screen.", "autoPrism", false)
 UI:foldUnder(prismRow, kit.toggle(smart, "Many Levels at Once", "Switches on the game's own setting \"Max UI Tree Upg.\" while the hub buys there, and off again afterwards.", "treeMax", true))
 do
@@ -811,6 +842,17 @@ local function errand(id, why, spot, done, act)
     if not spot or (rest[id] or 0) > os.clock() then return nil end
     return { id = id, why = why, spot = spot, done = done, act = act, most = 5, errand = true }
 end
+local function treeJob(side)
+    local item = visit[side]
+    if not item then return nil end
+    local spot, exact = treeSpot(item)
+    local job = spot and errand((exact and "tree " or "to tree ") .. item.id, "Buying " .. item.name .. " at the tree", spot + HIGH, function()
+        if not exact and select(2, treeSpot(item)) then return true end -- it is loaded now
+        return item.now() > item.level or broken[item.id] ~= nil and broken[item.id].till > os.clock()
+    end)
+    if job then job.most = 12 end
+    return job
+end
 local jobs = {}
 function jobs.noob()
     if not on.autoNoobs or spare.Oof then return end
@@ -1000,12 +1042,18 @@ function snow.dig()
         send("DigChristmasSnow", snow.column)
     end }
 end
-function jobs.xmas() return snow.noob() or snow.gifts() or snow.dig() end
+function jobs.xmas() return treeJob("xmas") or snow.noob() or snow.gifts() or snow.dig() end
 
 local MAIN = { "runes", "tiers", "fire" }
-local PLACES = { "autoRunes", "autoFire", "autoTiers", "autoTycoon", "autoNoobs", "xmasDig", "xmasGifts", "xmasNoobs" }
-local function wantsMain() return on.autoRunes or on.autoFire or on.autoTiers end
+local PLACES = { "autoRunes", "autoFire", "autoTiers", "autoTycoon", "autoNoobs", "autoTree", "xmasBuy", "xmasDig", "xmasGifts", "xmasNoobs" }
+local function stays() return on.autoRunes or on.autoFire or on.autoTiers end
+local function wantsMain() return stays() or visit.main ~= nil end
 local function wantsXmas() return (on.xmasDig or on.xmasGifts or on.xmasNoobs) and unlocked("Christmas") and (rest.R1_Christmas or 0) < os.clock() end
+function visit.can(side) -- the hub does not take you to another place only for one tree node
+    if place.xmas() == (side == "xmas") then return true end
+    if side == "xmas" then return wantsXmas() and (mode ~= "Main Game First" or not stays()) end
+    return stays() or wantsXmas() and mode ~= "Christmas First"
+end
 local function choose() -- the next task, or nil and the reason
     local task_ = walk.task
     if task_ and task_.errand and not task_.over then return task_ end
@@ -1028,10 +1076,10 @@ local function choose() -- the next task, or nil and the reason
         return job, "Waiting for snow at the event"
     end
     if place.xmas() then
-        if wantsMain() or walk.moved then walk.travel("Realm1") return nil, "Going back to Realm 1" end
+        if stays() or walk.moved then walk.travel("Realm1") return nil, "Going back to Realm 1" end
         return nil, "Free"
     end
-    local short_ = jobs.noob() or jobs.tycoon()
+    local short_ = treeJob("main") or jobs.noob() or jobs.tycoon()
     if short_ then return short_ end
     -- 30 seconds each, in a circle. Runes stop earlier when their share is used up
     local ready, current = {}, 0
@@ -1066,8 +1114,11 @@ local function step()
     local job, why = choose()
     if not job then
         walk.task = nil
-        return info.set("place", why or "Free")
+        walk.idle = walk.idle or os.clock()
+        if walk.moved and not stays() and not wantsXmas() and os.clock() - walk.idle > 3 then walk.back() end -- only errands are on: to where you were
+        return info.set("place", visit.wait and visit.wait .. " can be bought at the tree, but you are somewhere else" or why or "Free")
     end
+    walk.idle = nil
     if not walk.task or walk.task.id ~= job.id then
         walk.slot, walk.floor = os.clock(), job.floor
         job.start = os.clock()
