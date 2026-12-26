@@ -5,7 +5,8 @@
 
 It opens each hub in a small imitation of Roblox, turns every switch on and off, lets the character
 respawn, closes the hub and looks at what is left behind. tests/games/<file>.luau is optional: it runs
-before the hub starts and can build a small copy of the game (see AGENTS.md).
+before the hub starts and can build a small copy of the game (see AGENTS.md). With a line "-- parts: 3" in it, the
+hub is opened three times next to each other, with PART = 1, 2 and 3. For long tests: each part does some of them.
 
 Needs luau (https://github.com/luau-lang/luau/releases) as tests/bin/luau, on PATH, or in the LUAU variable.
 """
@@ -101,18 +102,27 @@ def run(exe, code, good):
     return done.returncode == 0 and good in text, text
 
 
-def check_hub(file, exe):
+def game_file(file):
+    path = os.path.join(HERE, "games", file[:-4] + ".luau")
+    return read(path) if os.path.exists(path) else ""
+
+
+def parts(file):
+    found = re.search(r"^-- parts: (\d+)$", game_file(file), re.M)
+    return range(1, int(found.group(1)) + 1) if found else [1]
+
+
+def check_hub(file, exe, part):
     source = read(os.path.join(ROOT, file))
     urls = set(re.findall(r'"(' + re.escape(RAW) + r'cool-gui/refs/tags/[^"]+)"', source + read(ROOT + "/kit.lua")))
     chunks, answers = [], []
     for i, (url, text) in enumerate([(u, library(u)) for u in sorted(urls)] + [(OURS + "kit.lua", read(ROOT + "/kit.lua"))]):
         chunks.append(f"local function FILE{i}(...)\n{text}\nend")
         answers.append(f'[{url!r}] = FILE{i}')
-    game = os.path.join(HERE, "games", file[:-4] + ".luau")
     code = "\n".join([
-        "--!nolint", "SIM = {}", read(HERE + "/widths.luau"), read(HERE + "/sim.luau"), read(HERE + "/world.luau"), read(HERE + "/more.luau"),
+        "--!nolint", "SIM = {}", f"PART = {part}", read(HERE + "/widths.luau"), read(HERE + "/sim.luau"), read(HERE + "/world.luau"), read(HERE + "/more.luau"),
         *chunks, "FILES = { " + ", ".join(answers) + " }", f"HUB_FILE = {file!r}",
-        f"local function GAME()\n{read(game) if os.path.exists(game) else ''}\nend",
+        f"local function GAME()\n{game_file(file)}\nend",
         f"local function HUB()\n{source}\nend", "START_GAME, START_HUB = GAME, HUB", read(HERE + "/smoke.luau"),
     ])
     return run(exe, code, "RESULT 0 failed")
@@ -143,15 +153,16 @@ def main():
     print(f"{'FAIL' if bad else 'ok  '} hub.lua and README.md ({count} games)")
     for line in bad:
         print("     " + line)
-    jobs = [(f, lambda f=f: check_hub(f, exe)) for f in files]
+    jobs = [(f, part, lambda f=f, part=part: check_hub(f, exe, part)) for f in files for part in parts(f)]
     if not names:
-        jobs.append(("the loader and the kit", lambda: check_loader(exe)))
+        jobs.append(("the loader and the kit", 1, lambda: check_loader(exe)))
     # Half of the cores, so the computer stays usable. The longest scripts start first, or the last one keeps everybody waiting
     size = lambda file: os.path.getsize(os.path.join(ROOT, file)) if os.path.exists(os.path.join(ROOT, file)) else 0
     with concurrent.futures.ThreadPoolExecutor(max(4, (os.cpu_count() or 4) // 2)) as pool:
-        answers = {file: pool.submit(job) for file, job in sorted(jobs, key=lambda job: -size(job[0]))}
-        for file, _ in jobs:
-            fine, text = answers[file].result()
+        answers = {(file, part): pool.submit(job) for file, part, job in sorted(jobs, key=lambda job: -size(job[0]))}
+        for file in dict.fromkeys(job[0] for job in jobs):
+            results = [answer.result() for (name, _), answer in sorted(answers.items(), key=lambda item: item[0][1]) if name == file]
+            fine, text = all(ok for ok, _ in results), "\n".join(said for _, said in results)
             failed += not fine
             print(f"{'ok  ' if fine else 'FAIL'} {file}")
             lines = [l for l in text.splitlines() if l.strip()]

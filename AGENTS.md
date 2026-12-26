@@ -93,7 +93,7 @@ make("IntValue", "Coins", stats, { Value = 100 })
 make("RemoteEvent", "Sell", game:GetService("ReplicatedStorage")) -- SENT lists every call the hub makes
 ```
 
-`MODULES[moduleScript] = { ... }` is what `require` returns, `TAGS.Enemy = { part }` fills CollectionService, `fromServer(remote, ...)` fires `OnClientEvent`, `addPlayer("Name")` lets someone join and `spawnChar(player, x)` gives them a character. `function GAME_TEST(UI, check) ... end` in that file runs once the hub is open: switch things on with `UI:setFlag`, let time pass with `run(seconds)` and end with `check("name", good, why)`. Example: `piano_rhythm_tiles.luau`. Is something of Roblox missing? Add it to `tests/more.luau`.
+`MODULES[moduleScript] = { ... }` is what `require` returns, `TAGS.Enemy = { part }` fills CollectionService, `fromServer(remote, ...)` fires `OnClientEvent`, `addPlayer("Name")` lets someone join and `spawnChar(player, x)` gives them a character. `function GAME_TEST(UI, check) ... end` in that file runs once the hub is open: switch things on with `UI:setFlag`, let time pass with `run(seconds)` and end with `check("name", good, why)`. Example: `piano_rhythm_tiles.luau`. Tests that take long can run in parts next to each other: put the line `-- parts: 3` in the file and check `PART` (1, 2 or 3) in `GAME_TEST`, as `ascendia_online.luau` does. Is something of Roblox missing? Add it to `tests/more.luau`.
 
 Put no decompiled game code in this repo.
 

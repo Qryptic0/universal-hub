@@ -17,13 +17,21 @@
 --     Progress is in Data.Quests.Active. A finished quest needs no visit to the board: it drops a chest with the
 --     reward (workspace.QuestChests, OwnerUserId). The setting Auto-open chests opens new ones, others open with their prompt from 12 studs.
 --     The 60 seconds of a chest stand still while you are away.
+--   Quests of the kind Visit (Find Lazy Dave, Find Dave a better spot, The Warden's Task, Return to the Azure Gate) are never on a board and
+--     don't count for the three. Being at Objective.Spot is enough, but Dave also has to be in view: the game itself then reports that you saw him.
+--     He gives the second one when you talk to him and say yes. His talk is the ScreenGui DaveDialogue, with a button for each answer.
+--   Bosses: ReplicatedStorage.BossSpawns has where each one is, whether it is Alive and when it is back (RespawnAt). Their quests are in
+--     Quests.MinibossOffers and change every hour. Lazy is in an arena behind the portal at the Azure Gate (workspace.ArenaPortals): you walk through it.
+--   A red ring can be parried, a yellow one (Unparryable) only dodged. The game refuses a dodge in the middle of a swing.
+--     Without a ring: the Fire King's fireballs and tornados (effect FireKing with Position and Delay, or From, To and RushAt), Lazy's tornado
+--     (effect LazyGolem) and thrown things (effect MobProjectile). The Fire King's breath has a ring, but burns on for a second after it.
 --   Drops are folders ItemDrop and SkillDrop in the workspace, with the owner's username on a label. The setting Item magnet brings yours to you.
 -- Left alone on purpose:
 --   Everything for admins, testers and developers (AdminPanel, TesterPanel, Observe and so on), spins, Crowns and Robux.
 --   Speed, fly and teleports: the game has an anti-cheat and staff who can look at your screen. This hub does not hide from either.
--- Tried live on 2026-12-26 at level 1 to 7: the Build page, walking, farming slimes to direwolves, parrying (about 9 of 10 worked), dodging a direwolf,
---   taking quests at the Town board and finishing them, their chests opening by themselves, the item magnet.
--- Not tried live: PvP, healing, and walking up to the high plateau.
+-- Tried live on 2026-12-26 at level 1 to 14: the Build page, walking, farming slimes to direwolves, parrying (about 9 of 10 worked), dodging a direwolf,
+--   taking quests at the Town board and finishing them, their chests opening by themselves, the item magnet, beating Lazy without losing health.
+-- Not tried live: PvP, healing, Lazy Dave, taking a boss quest, and getting out of the Fire King's fire (that is made from a recording of a fight).
 
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local shared = env._UniversalHub -- set by hub.lua, which keeps a copy of every download for when GitHub is down
@@ -39,7 +47,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Ascendia Online",
     subtitle     = "Yoki",
-    version      = "v1.1",
+    version      = "v1.2",
     glyph        = "A",
     theme        = "obsidian",
     configFolder = "AscendiaOnline",
@@ -238,7 +246,7 @@ end
 
 -- What the server tells about attacks. The game calls this in its own thread, so it only writes them down.
 local inbox = {}
-local WARNINGS = { AttackRing = true, BoarRush = true, DirewolfLeap = true, Parry = true }
+local WARNINGS = { AttackRing = true, BoarRush = true, DirewolfLeap = true, Parry = true, LazyGolem = true, MobProjectile = true, FireKing = true }
 local function heard(e)
     if type(e) ~= "table" or type(e.Request) ~= "string" or #inbox >= 60 then return end
     if WARNINGS[e.Request] or e.Request:sub(-12) == "SwingEffects" then table.insert(inbox, e) end
@@ -441,9 +449,36 @@ local function size(a, b) -- the first one that is a real size
     a, b = tonumber(a), tonumber(b)
     return a and a > 0 and a or b and b > 0 and b or nil
 end
+local function readShot(e, now) -- something thrown: where and when it comes closest to you
+    local _, _, root = kit.parts()
+    if not root or e.Phase ~= nil or typeof(e.From) ~= "Vector3" or typeof(e.Velocity) ~= "Vector3" then return end
+    local pull, life = tonumber(e.Gravity) or 0, math.clamp(tonumber(e.Life) or 2, 0.1, 5)
+    local least, spot, when
+    for i = 1, 80 do
+        local t = life * i / 80
+        local at = e.From + e.Velocity * t - Vector3.new(0, pull * t * t / 2, 0)
+        local gap = (at - root.Position).Magnitude
+        if not least or gap < least then least, spot, when = gap, at, t end
+    end
+    if least < 12 then table.insert(threats, { spot = spot, radius = 6, land = now + when }) end
+end
+local function readFire(e, now) -- the Fire King's fireballs and tornados come without a ring
+    if e.Action == "Fireball" and typeof(e.Position) == "Vector3" then
+        table.insert(threats, { spot = e.Position, radius = size(e.Radius) or 8, hard = true, land = now + math.clamp(tonumber(e.Delay) or 1.35, 0.1, 5) })
+    elseif e.Action == "Tornado" and typeof(e.From) == "Vector3" and typeof(e.To) == "Vector3" then
+        local way, _, _, root = flat(e.To - e.From), kit.parts()
+        if way.Magnitude < 1 or not root then return end
+        local middle, wide = (e.From + e.To) / 2, 2 * (size(e.Radius) or 6) + 1
+        local share = math.clamp(flat(root.Position - e.From):Dot(way.Unit) / way.Magnitude, 0, 1)
+        table.insert(threats, { frame = CFrame.lookAt(middle, middle + way), wide = wide, long = way.Magnitude + wide, hard = true,
+            land = math.clamp(tonumber(e.RushAt) or now + 1, now, now + 4) + (tonumber(e.Travel) or 0.6) * share })
+    end
+end
 local function readWarning(e, now)
     local mine = LocalPlayer.Character
     local model = e.Model
+    if e.Request == "MobProjectile" then return readShot(e, now) end
+    if e.Request == "FireKing" then return readFire(e, now) end
     if e.Request == "Parry" then
         if e.Action == "Parried" and model == mine then tally.parried += 1 end
         return
@@ -456,13 +491,18 @@ local function readWarning(e, now)
         return
     end
     local took = tonumber(e.Duration)
+    if e.Request == "LazyGolem" then -- his tornado goes on for seconds and comes without a ring
+        if e.Action == "Tornado" then table.insert(threats, { who = model, model = model, hard = true, land = now, till = now + math.clamp(took or 3, 0.3, 12), radius = 23 }) end
+        return
+    end
     if not took or took <= 0 or (e.Action ~= nil and e.Action ~= "Windup") then return end
     local pvp = e.Pvp == true
     local who = pvp and e.Attacker or model
     if typeof(who) ~= "Instance" or who == mine or e.Hold == true then return end
+    local slow = model:GetAttribute("MobType") == "FireKing" and took >= 2 -- his fire breath and his big blast: time enough to leave
+    local land = (type(e.SentAt) == "number" and math.clamp(e.SentAt, now - 0.5, now) or now) + took
     table.insert(threats, {
-        who = who, model = model, pvp = pvp, hard = e.Unparryable == true, rush = e.Request == "BoarRush",
-        land = (type(e.SentAt) == "number" and math.clamp(e.SentAt, now - 0.5, now) or now) + took,
+        leave = slow, till = slow and land + 1.3 or nil, land = land, who = who, model = model, pvp = pvp, hard = e.Unparryable == true, rush = e.Request == "BoarRush",
         radius = size(e.Radius), wide = size(e.BoxWidth, e.Width), long = size(e.BoxLength, e.Length),
         frame = typeof(e.Frame) == "CFrame" and e.Frame or nil, offset = typeof(e.Offset) == "CFrame" and e.Offset or nil,
         spot = typeof(e.Position) == "Vector3" and e.Position or nil,
@@ -470,7 +510,7 @@ local function readWarning(e, now)
 end
 -- How far you are inside, and the shortest way out. nil when it doesn't reach you
 local function covers(t, at, margin)
-    local root = t.model.Parent and t.model:FindFirstChild("HumanoidRootPart")
+    local root = t.model and t.model.Parent and t.model:FindFirstChild("HumanoidRootPart")
     local frame = t.frame or root and (t.offset and root.CFrame * t.offset or root.CFrame)
     local middle = t.spot or frame and frame.Position
     if not middle or math.abs(at.Y - middle.Y) > 16 then return nil end
@@ -492,6 +532,10 @@ local function covers(t, at, margin)
     return deep, off.Magnitude > 0.1 and off.Unit or Vector3.xAxis
 end
 
+local function risky(at, margin) -- whether something is coming down there that you should stay out of
+    for _, t in ipairs(threats) do if t.avoid and not t.done and covers(t, at, margin) then return true end end
+    return false
+end
 local evade, castAt = nil, -10 -- evade: which way to step out of a marked spot. Only Auto Farm walks with it
 local function farming() return on.autoFarm or on.autoQuests end
 local defend = safe("Stay Alive", { "autoParry", "autoDodge", "pvpParry", "pvpDodge" }, 20, function()
@@ -504,15 +548,18 @@ local defend = safe("Stay Alive", { "autoParry", "autoDodge", "pvpParry", "pvpDo
     local ping = math.clamp(LocalPlayer:GetNetworkPing(), 0, 0.4)
     for i = #threats, 1, -1 do
         local t = threats[i]
-        local hum = t.who.Parent and t.who:FindFirstChildOfClass("Humanoid")
-        if t.land < now - 0.1 or not hum or hum.Health <= 0 or t.who:GetAttribute("Stunned") == true then table.remove(threats, i) end
+        local hum = t.who and t.who.Parent and t.who:FindFirstChildOfClass("Humanoid")
+        if (t.till or t.land) < now - 0.1 or t.who and (not hum or hum.Health <= 0 or t.who:GetAttribute("Stunned") == true) then table.remove(threats, i) end
     end
     if not char or G.creating() or char:GetAttribute("Stunned") == true then return end
     table.sort(threats, function(a, b) return a.land < b.land end)
+    for _, t in ipairs(threats) do -- first which ones to stay out of, so that the way out doesn't lead into another one
+        t.avoid = (t.hard or t.leave or not (t.pvp and on.pvpParry or not t.pvp and on.autoParry)) and not t.swing and (t.pvp and on.pvpDodge or not t.pvp and on.autoDodge)
+    end
     for _, t in ipairs(threats) do
         local deep, out = covers(t, root.Position, 3.5) -- the server is a little ahead of what you see, so with some room
         local left = t.land - now
-        local body = not deep and t.offset and t.radius and not (t.hard or t.pvp) and t.who:FindFirstChild("HumanoidRootPart")
+        local body = not deep and t.offset and t.radius and not (t.hard or t.leave or t.pvp) and t.who:FindFirstChild("HumanoidRootPart")
         if body and flat(root.Position - body.Position).Magnitude <= flat(t.offset.Position).Magnitude + t.radius then deep = 0 end -- it can still turn to you: worth a parry, not a dodge
         local parry, dodge = on.autoParry, on.autoDodge
         if t.pvp then parry, dodge = on.pvpParry, on.pvpDodge end
@@ -521,28 +568,29 @@ local defend = safe("Stay Alive", { "autoParry", "autoDodge", "pvpParry", "pvpDo
             local look = other and flat(root.Position - other.Position)
             if not other or not on.pvpSwings or look.Magnitude > 0.1 and flat(other.CFrame.LookVector):Dot(look.Unit) < 0.4 then deep = nil end
         end
-        if deep and left > 0 and not t.done then
+        if deep and now < (t.till or t.land) and not t.done then
             local canParry = parry and not t.hard
             if canParry and left <= parryLead + ping and os.clock() - castAt > 0.15 then
                 if G.canCast("Parry") then
                     castAt = os.clock()
                     G.cast("Parry")
                     tally.parries += 1
-                    for _, other in ipairs(threats) do if not other.hard and other.land <= now + ping + 0.45 then other.done = true end end -- one parry stops all of these
-                    t.done = true
+                    for _, other in ipairs(threats) do if not other.hard and not other.till and other.land <= now + ping + 0.45 then other.done = true end end -- one parry stops all of these
+                    t.done = t.till == nil -- fire that keeps burning needs another one
                 else
                     canParry = false -- used up or out of stamina
                 end
             end
-            if dodge and deep > 0 and not canParry and not t.done and not t.swing then
-                if left <= dodgeLead + ping and os.clock() - castAt > 0.15 then
+            if dodge and deep > 0 and not t.swing and not t.done and (t.leave or not canParry) then
+                t.since = t.since or os.clock()
+                evade = evade or farming() and G.escape(root.Position, out) or out -- keep walking until it lands
+                -- The game refuses a dodge in the middle of a swing, so keep trying. It goes where you walk, so walk first
+                if not canParry and left <= dodgeLead + ping and os.clock() - t.since > 0.1 and os.clock() - castAt > 0.04 and G.stamina(char) >= 0.08 then
                     castAt = os.clock()
                     if G.dodge() then
                         tally.dodges += 1
-                        t.done = true
+                        t.done, t.since = t.till == nil, os.clock() + 1
                     end
-                elseif not evade and left > dodgeLead + ping then
-                    evade = out
                 end
             end
         end
@@ -556,10 +604,10 @@ local aliveGrid = alive:addStatGrid({
     { id = "tries", label = "Parries Tried", value = "0" }, { id = "worked", label = "Parries That Worked", value = "0" },
     { id = "dodges", label = "Dodges", value = "0" }, { id = "heals", label = "Heals", value = "0" },
 }, 2)
-local parryRow = kit.toggle(alive, "Auto Parry", "Parries marked attacks just before they land. Costs 10% stamina each time.", "autoParry", false)
+local parryRow = kit.toggle(alive, "Auto Parry", "Parries marked attacks and thrown things just before they land. Costs 10% stamina each time.", "autoParry", false)
 UI:foldUnder(parryRow, alive:addSlider("Parry This Early", "Your ping is added by itself. Higher if parries come too late, lower if too early.", 0.05, 0.45, parryLead,
     function(v) parryLead = v end, { step = 0.01, suffix = " s", flag = "parryLead" }))
-kit.toggle(alive, "Auto Dodge", "Dodges attacks that can't be parried, or when Parry isn't ready. While Auto Farm walks for you, it steps out of marked spots too.", "autoDodge", false)
+kit.toggle(alive, "Auto Dodge", "Dodges attacks that can't be parried (the yellow rings), or when Parry isn't ready. While Auto Farm walks for you, it goes to a spot where nothing comes down, also for the Fire King's fire and Lazy's tornado.", "autoDodge", false)
 
 local healing = tabAlive:addGroup("Health", true)
 local healAt, backAt, restTill = 60, 35, 85
@@ -599,7 +647,7 @@ local function giveUp(key, seconds)
     blocked[key] = os.clock() + (seconds or 120)
     M.lost, M.stuck, M.route, M.straight = 0, 0, nil, nil
 end
-local function stand() M.route, M.straight, M.away, M.mark = nil, nil, nil, nil end
+local function stand() M.route, M.straight, M.away, M.mark, M.gateAt = nil, nil, nil, nil, nil end
 
 local rayParams = RaycastParams.new()
 rayParams.FilterType = Enum.RaycastFilterType.Exclude
@@ -658,7 +706,17 @@ local function findRoute(from, goal, near)
         M.lost = found and 0 or M.lost + 1
     end)
 end
-local function walkTo(root, spot, near, key) -- true when you are there
+-- The arena of the miniboss Lazy lies far off the map. The way in and out is a portal that you walk through.
+local GATES = { WorldGate = Vector3.new(2268, 13, 853), ArenaGate = Vector3.new(5354, 50, -1747) }
+local function gateTo(from, to) -- the portal on the way, or nil. Second value: how long the walk is
+    local function arena(v) return v.X >= 4800 and v.X <= 5830 and v.Z >= -2530 and v.Z <= -1460 end
+    local here = arena(from)
+    if here == arena(to) or not workspace:FindFirstChild("ArenaPortals") then return nil, flat(to - from).Magnitude end
+    local gate, other = here and "ArenaGate" or "WorldGate", here and "WorldGate" or "ArenaGate"
+    return gate, flat(GATES[gate] - from).Magnitude + flat(to - GATES[other]).Magnitude
+end
+local function walkLength(from, to) return select(2, gateTo(from, to)) end
+local function walkStep(root, spot, near, key) -- true when you are there
     local gap = flat(spot - root.Position).Magnitude
     M.away = nil
     if gap <= near and math.abs(spot.Y - root.Position.Y) < 25 then
@@ -688,6 +746,21 @@ local function walkTo(root, spot, near, key) -- true when you are there
     end
     return false
 end
+local function walkTo(root, spot, near, key) -- the same, also through the portal
+    local gate = gateTo(root.Position, spot)
+    if not gate then return walkStep(root, spot, near, key) end
+    local model = workspace.ArenaPortals:FindFirstChild(gate)
+    local frame = model and model:GetPivot()
+    local front = frame and frame.Position + frame.LookVector * 10 or GATES[gate]
+    if M.gateAt and flat(front - root.Position).Magnitude > 30 then M.gateAt = nil end
+    if M.gateAt then
+        M.away, M.route, M.straight = nil, nil, front - frame.LookVector * 20
+        if os.clock() - M.gateAt > 10 then giveUp(key, 600) stand() end -- it stays shut
+    elseif walkStep(root, front, 6, key) and frame then
+        M.gateAt = os.clock()
+    end
+    return false
+end
 local function wayOut(root, list) -- the direction that keeps the most room to the monsters
     local best, most
     for i = 0, 15 do
@@ -700,6 +773,25 @@ local function wayOut(root, list) -- the direction that keeps the most room to t
         if not most or room > most then best, most = dir, room end
     end
     return best
+end
+function G.escape(from, out) -- the way to the closest spot where nothing comes down
+    local hide = M.hide
+    if hide and os.clock() - hide.since < 3 and flat(hide.spot - from).Magnitude > 1 and not risky(hide.spot, 3.6) then return flat(hide.spot - from).Unit end
+    M.hide = nil
+    for _, far in ipairs({ 5, 9, 14, 20, 28, 38, 50 }) do
+        local best, most
+        for i = 0, 15 do
+            local a = i * math.pi / 8
+            local dir = Vector3.new(math.cos(a), 0, math.sin(a))
+            local spot = from + dir * far
+            if (not most or dir:Dot(out) > most) and not risky(spot, 3.6) and not ray(from, dir * far) and ray(spot + Vector3.new(0, 3, 0), Vector3.new(0, -20, 0)) then best, most = spot, dir:Dot(out) end
+        end
+        if best then
+            M.hide = { spot = best, since = os.clock() }
+            return flat(best - from).Unit
+        end
+    end
+    return out
 end
 local touchedAt = -10
 local STEER = { "W", "A", "S", "D", "Up", "Down", "Left", "Right" }
@@ -729,14 +821,17 @@ RunService:BindToRenderStep(WALK, Enum.RenderPriority.Input.Value + 1, function(
             r.done = true
         end
     end
+    if dir and not evade and not M.away and risky(root.Position + dir * 4, 3) then -- wait until it is over
+        dir, M.markAt = nil, os.clock()
+    end
     if dir then hum:Move(dir, false) end
 end)
 UI:onUnload(function() RunService:UnbindFromRenderStep(WALK) end)
 
 -- === AUTO FARM AND AUTO QUESTS ===
 local RISK = "This game has an anti-cheat, and its staff can look at your screen. Fighting by itself can get you banned, so use an account you can miss."
-local WATER = { SeaMonster = true, Leviathankin = true, GlacialShardcrawler = true } -- live under water
-local F = { doing = "Off", above = 0, pick = nil, kills = 0, gained = 0, since = nil, deaths = {}, fade = { at = nil, since = 0 }, visited = {}, refused = {}, seen = {}, lootAt = 0 }
+local AWAY = { SeaMonster = true, Leviathankin = true, GlacialShardcrawler = true, Vorgath = true, Bramwell = true } -- live under water or in a dungeon
+local F = { doing = "Off", above = 0, pick = nil, kills = 0, gained = 0, since = nil, deaths = {}, fade = { at = nil, since = 0 }, visited = {}, refused = {}, seen = {}, beaten = {}, backs = 0, lootAt = 0 }
 local kinds, kindsAt = {}, -100
 function F.kinds() -- every kind of monster on this floor: id -> name, level, places
     if os.clock() - kindsAt < 10 and next(kinds) then return kinds end
@@ -746,7 +841,7 @@ function F.kinds() -- every kind of monster on this floor: id -> name, level, pl
         local info = not list[id] and G.mob(id)
         if info then
             list[id] = { id = id, name = tostring(info.displayName or id), level = tonumber(info.level), health = tonumber(info.health) or 1, xp = tonumber(info.experience) or 0,
-                boss = info.boss == true or info.miniboss == true or info.worldBoss == true, skip = WATER[id] == true or info.flying == true, spots = {} }
+                boss = info.boss == true or info.miniboss == true or info.worldBoss == true, skip = AWAY[id] == true or info.flying == true, spots = {} }
         end
         return list[id]
     end
@@ -758,13 +853,32 @@ function F.kinds() -- every kind of monster on this floor: id -> name, level, pl
         end
     end
     for _, foe in ipairs(G.foes()) do add(foe.kind) end
+    local own = {}
+    for id, spawns in pairs(F.spawns()) do -- QuestAreas points to the entrance for some of them
+        local kind = add(id)
+        for _, spawn in ipairs(kind and spawns or {}) do
+            if not own[id] then own[id], kind.spots = true, {} end
+            table.insert(kind.spots, spawn:GetAttribute("Position"))
+        end
+    end
     kinds = list
     return kinds
+end
+function F.spawns() -- boss -> the places where it comes back
+    local list, folder = {}, ReplicatedStorage:FindFirstChild("BossSpawns")
+    for _, spawn in ipairs(folder and folder:GetChildren() or {}) do
+        local id = spawn:GetAttribute("MobType")
+        if type(id) == "string" and typeof(spawn:GetAttribute("Position")) == "Vector3" then
+            list[id] = list[id] or {}
+            table.insert(list[id], spawn)
+        end
+    end
+    return list
 end
 local TOO_FAR = 4000 -- dungeons are on the same map, but you can't walk there
 function F.near(kind, from) -- how far the closest place of a kind is
     local best = math.huge
-    for _, spot in ipairs(kind.spots) do best = math.min(best, flat(spot - from).Magnitude) end
+    for _, spot in ipairs(kind.spots) do best = math.min(best, walkLength(from, spot)) end
     return best
 end
 function F.best(root) -- the kind with the most XP for the health it has, near your level
@@ -780,6 +894,34 @@ function F.best(root) -- the kind with the most XP for the health it has, near y
         end
     end
     F.auto = best
+    return best
+end
+function F.bossUp(id) -- whether it is there now. Second value: seconds until it is back
+    local spawns = F.spawns()[id]
+    if not spawns then
+        for _, foe in ipairs(G.foes()) do if foe.kind == id then return true end end
+    end
+    for _, spawn in ipairs(spawns or {}) do
+        if spawn:GetAttribute("Alive") == true then return true end
+        local left = (tonumber(spawn:GetAttribute("RespawnAt")) or 0) - workspace:GetServerTimeNow()
+        if left > 0 then return false, left end
+    end
+    return false
+end
+function F.fair(kind) return kind.level <= G.level() + F.above end
+function F.boss(root, asked) -- the closest boss that is there. The ones a quest asks for go first
+    local best, least
+    for id, kind in pairs(F.kinds()) do
+        if kind.boss and not kind.skip and F.fair(kind) and not isBlocked(id) then
+            local far = F.near(kind, root.Position)
+            local rested = os.clock() - (F.beaten[id] or -1000) > 600 and kind.level >= G.level() - 9
+            if far < TOO_FAR and (asked[id] or rested) and F.bossUp(id) then
+                if asked[id] then far -= 10000 end
+                if id == F.bossNow then far -= 200 end
+                if not least or far < least then best, least = id, far end
+            end
+        end
+    end
     return best
 end
 
@@ -832,8 +974,13 @@ end)
 local questGroup = tabFarm:addGroup("Quests", true)
 local questGrid = questGroup:addStatGrid({ { id = "active", label = "Your Quests", value = "-" }, { id = "board", label = "New Quests In", value = "-" } }, 2)
 local questText = questGroup:addLabel("Nothing taken yet.")
-kit.toggle(questGroup, "Auto Quests", "Walks to a quest board, takes up to 3 quests for your level and beats those monsters. Goes before Auto Farm when both are on.", "autoQuests", false, switched("autoFarm"))
-questGroup:addLabel("Quests for bosses, ghosts and monsters under water are left out.")
+kit.toggle(questGroup, "Auto Quests", "Walks to a quest board, takes up to 3 quests for your level and does them. Goes before Auto Farm when both are on.", "autoQuests", false, switched("autoFarm"))
+questGroup:addLabel("Also does the quests that send you somewhere, like Find Lazy Dave, and talks to who is there. Quests for ghosts and monsters under water are left out. Boss quests need the switch below.")
+
+local bossGroup = tabFarm:addGroup("Bosses", true)
+kit.toggle(bossGroup, "Minibosses and Bosses", "For Auto Farm and Auto Quests: goes to each boss that is there, once in 10 minutes. Levels Above You counts for them too. Auto Quests takes their quests first. One that beats you is left alone for 20 minutes.", "bosses", false)
+F.bossText = bossGroup:addLabel("-")
+bossGroup:addLabel("Bosses in the dungeon are left out: you can't walk to them from here.")
 
 local lootGroup = tabFarm:addGroup("Chests and Drops", true)
 kit.toggle(lootGroup, "Open Your Chests", "While farming: turns on the game's Auto-open chests, and walks back to one of yours that is still closed.", "openChests", true)
@@ -861,16 +1008,24 @@ function F.offers(Q, board, active, from) -- what that board has for you, best f
     local data = LocalPlayer:FindFirstChild("Data")
     local taken = data and data:FindFirstChild("Quests")
     taken = taken and taken:FindFirstChild("Taken")
-    for _, id in ipairs(outside(Q.Offers, window, board)) do
+    local ids, stamps = table.clone(outside(Q.Offers, window, board)), {}
+    if on.bosses and Q.MinibossOffers then -- these change every hour
+        local hour = outside(Q.MinibossHour, workspace:GetServerTimeNow())
+        for _, id in ipairs(outside(Q.MinibossOffers, hour, board)) do
+            table.insert(ids, id)
+            stamps[id] = -hour
+        end
+    end
+    for _, id in ipairs(ids) do
         local quest = Q.Definitions[id]
         local goal = quest and quest.Objective
         local kind = goal and goal.Kind == "Defeat" and F.kinds()[goal.Mob]
         local before = taken and taken:FindFirstChild(id)
-        if kind and not active[id] and not (before and before.Value == window) and (F.refused[id] or 0) < os.clock() and not kind.boss and not kind.skip and F.near(kind, from) < TOO_FAR
-            and not isBlocked(kind.id) and math.max(tonumber(quest.LevelRequirement) or 1, kind.level) <= level + F.above and kind.level >= level - 9 then
-            local value = (table.find(Q.TierOrder, quest.Tier) or 1) + kind.level / 100
+        if kind and not active[id] and not (before and before.Value == (stamps[id] or window)) and (F.refused[id] or 0) < os.clock() and (on.bosses or not kind.boss) and not kind.skip
+            and F.near(kind, from) < TOO_FAR and not isBlocked(kind.id) and (tonumber(quest.LevelRequirement) or 1) <= level and F.fair(kind) and kind.level >= level - 9 then
+            local value = (table.find(Q.TierOrder, quest.Tier) or 1) + kind.level / 100 + (kind.boss and 100 or 0)
             worth[kind.id] = (worth[kind.id] or 0) + value
-            table.insert(list, { id = id, kind = kind.id, value = value })
+            table.insert(list, { id = id, kind = kind.id, value = value, boss = kind.boss })
         end
     end
     table.sort(list, function(a, b) -- quests for the same monster count at the same time, so those go together
@@ -889,7 +1044,7 @@ function F.boards(Q, root)
             local kind = F.kinds()[mob]
             if kind and not kind.boss and not kind.skip then sum, count = sum + kind.level, count + 1 end
         end
-        local safe = count == 0 or sum / count <= G.level() + F.above + 2 or flat(at - root.Position).Magnitude < 700 -- no long walk into a place that is too strong for you
+        local safe = count == 0 or sum / count <= G.level() + F.above + 2 or walkLength(root.Position, at) < 700 -- no long walk into a place that is too strong for you
         if safe and not isBlocked(id) then table.insert(list, { id = id, at = at, name = info.Name or id }) end
     end
     return list
@@ -900,9 +1055,10 @@ function F.quests(root) -- which monsters the quests need. Second value: busy wa
     for id, progress in pairs(active) do
         local quest = Q.Definitions[id]
         if quest and outside(Q.OnThisFloor, id) then
-            count += 1
+            if not quest.Outside then count += 1 end -- those have a place of their own
             local goal = quest.Objective
-            if progress < (tonumber(goal.Count) or 1) and goal.Kind == "Defeat" and F.kinds()[goal.Mob] and not isBlocked(goal.Mob) then
+            local kind = goal.Kind == "Defeat" and F.kinds()[goal.Mob]
+            if kind and progress < (tonumber(goal.Count) or 1) and not isBlocked(goal.Mob) and (not kind.boss or on.bosses and F.fair(kind) and F.bossUp(kind.id)) then
                 wanted[goal.Mob] = true
                 todo += 1
             end
@@ -918,9 +1074,9 @@ function F.quests(root) -- which monsters the quests need. Second value: busy wa
     if room > 0 then
         for _, board in ipairs(F.boards(Q, root)) do
             local offers = F.offers(Q, board.id, active, root.Position)
-            local gap = flat(board.at - root.Position).Magnitude
+            local gap = walkLength(root.Position, board.at)
             local score = math.min(#offers, room) - gap / 1500
-            if #offers > 0 and (todo == 0 or gap < 60) and (not most or score > most) then best, most, pick = board, score, offers[1] end
+            if #offers > 0 and (todo == 0 or gap < 60 or offers[1].boss) and (not most or score > most) then best, most, pick = board, score, offers[1] end
         end
     end
     if best then
@@ -938,6 +1094,96 @@ function F.quests(root) -- which monsters the quests need. Second value: busy wa
         return nil, true
     end
     return next(wanted) and wanted or nil, false
+end
+
+-- Quests that send you somewhere, and conversations ------------------------------------------------
+function G.scene() -- a conversation or a scene of the game is on
+    if LocalPlayer:GetAttribute("InDialogue") == true or LocalPlayer:GetAttribute("GuideScene") ~= nil then return true end
+    local film = G.module("Controllers", "Cinematic")
+    local ok, now = pcall(outside, film and film.Playing)
+    return ok and now == true
+end
+function G.useButton(button)
+    if env.firesignal then return outside(env.firesignal, button.Activated) end
+    for _, link in ipairs(env.getconnections and env.getconnections(button.Activated) or {}) do outside(link.Fire, link) end
+end
+function F.answer() -- picks an answer: yes to the one it walked to, otherwise only "Next" and "Bye"
+    local gui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    local box = gui and gui:FindFirstChild("DaveDialogue")
+    local choices = box and box:FindFirstChild("Choices", true)
+    local ours = os.clock() - (F.talkAt or -100) < 90
+    local pick
+    for _, name in ipairs(ours and { "Yeah", "Next", "Bye" } or { "Next", "Bye" }) do
+        local button = choices and choices:FindFirstChild(name, true)
+        if button and button:IsA("GuiButton") then pick = button break end
+    end
+    if pick ~= F.choice then F.choice, F.choiceAt = pick, os.clock() end
+    if pick and os.clock() - F.choiceAt > (ours and 0.8 or 5) then -- you have 5 seconds to answer yourself
+        F.choiceAt = os.clock() + 1
+        G.useButton(pick)
+    end
+end
+local TALKS = { TalkPrompt = true, WitchTalk = true, BeaconPrompt = true }
+function F.promptAt(spot)
+    local best, least
+    for _, prompt in ipairs(workspace:GetDescendants()) do
+        if TALKS[prompt.Name] and prompt:IsA("ProximityPrompt") and prompt.Enabled and prompt.Parent:IsA("BasePart") then
+            local gap = (prompt.Parent.Position - spot).Magnitude
+            if gap < 30 and (not least or gap < least) then best, least = prompt, gap end
+        end
+    end
+    return best
+end
+function F.visit(root, Q, active) -- true while it is busy with that
+    local stop, least
+    local function add(id, name, spot, radius, talk)
+        local far = walkLength(root.Position, spot)
+        if far < TOO_FAR and not isBlocked("visit " .. id) and (not least or far < least) then
+            stop, least = { key = "visit " .. id, name = name, at = spot, near = math.clamp(radius * 0.4, 5, 9), talk = talk }, far
+        end
+    end
+    for id, progress in pairs(active) do
+        local quest = Q.Definitions[id]
+        local goal = quest and quest.Objective
+        if goal and goal.Kind == "Visit" and typeof(goal.Spot) == "Vector3" and progress < (tonumber(goal.Count) or 1) and outside(Q.OnThisFloor, id) then
+            add(id, tostring(quest.Name), goal.Spot, tonumber(goal.Radius) or 20, false)
+        end
+    end
+    local first, after = Q.Definitions.FindLazyDave, Q.Definitions.FindDaveSpot -- he gives the second one when you talk to him
+    local done = G.saved(LocalPlayer, "Quests", "Completed", "FindLazyDave") ~= nil or F.foundDave
+    if first and after and done and not active.FindLazyDave and not active.FindDaveSpot and G.saved(LocalPlayer, "Dave", "State") == "" and outside(Q.OnThisFloor, "FindDaveSpot") then
+        add("Dave", "Talking to Lazy Dave", first.Objective.Spot, 20, true)
+    end
+    F.going = stop and stop.key
+    if not stop then
+        F.stop = nil
+        return false
+    end
+    F.doing = stop.name
+    if not walkTo(root, stop.at, stop.near, stop.key) then return not isBlocked(stop.key) end
+    if not F.stop or F.stop.key ~= stop.key then F.stop = { key = stop.key, at = os.clock(), tries = 0 } end
+    local here = os.clock() - F.stop.at
+    if stop.key == "visit FindLazyDave" then -- the game itself reports that you found him, once you look at him
+        local dave, camera = workspace:FindFirstChild("LazyDave"), workspace.CurrentCamera
+        local head = dave and (dave:FindFirstChild("Head") or dave:FindFirstChild("HumanoidRootPart"))
+        if head and camera and here > 0.5 then
+            camera.CFrame = CFrame.lookAt(camera.CFrame.Position, head.Position)
+            F.foundDave = true
+        end
+    elseif here > (stop.talk and 0.5 or 3) and env.fireproximityprompt and os.clock() - (F.stop.used or -10) > 6 then
+        F.stop.used = os.clock()
+        F.stop.tries += 1
+        local prompt = F.promptAt(stop.at)
+        if prompt then
+            F.talkAt = os.clock()
+            env.fireproximityprompt(prompt)
+        end
+    end
+    if here > 25 or F.stop.tries > 3 then -- nothing happens here
+        giveUp(stop.key, 1200)
+        F.stop = nil
+    end
+    return true
 end
 
 -- Fighting ----------------------------------------------------------------------------------------
@@ -964,15 +1210,19 @@ function F.choose(root, wanted, list, moveOn)
 end
 function F.fight(root, wanted, list)
     if not F.fade.at or flat(root.Position - F.fade.at).Magnitude > 35 then F.fade.at, F.fade.since = root.Position, os.clock() end
-    local moveOn = os.clock() - F.fade.since > 240
-    if target and target.hum.Health <= 0 and target.close then F.kills += 1 end
+    local now = target and F.kinds()[target.kind]
+    local moveOn = os.clock() - F.fade.since > 240 and not (now and now.boss) -- never in the middle of a boss
+    if target and target.hum.Health <= 0 and target.close then
+        F.kills += 1
+        F.beaten[target.kind], F.backs = os.clock(), 0
+    end
     local foe = F.choose(root, wanted, list, moveOn)
     if not foe then
         target = nil
         local spot, least, kind
         for id in pairs(wanted) do
             for _, at in ipairs(F.kinds()[id].spots) do
-                local gap = flat(at - root.Position).Magnitude
+                local gap = walkLength(root.Position, at)
                 local key = id .. tostring(at)
                 if gap < 25 then F.visited[key] = os.clock() end
                 if os.clock() - (F.visited[key] or -100) > 45 and not (moveOn and flat(at - F.fade.at).Magnitude < 45) and gap < TOO_FAR and (not least or gap < least) then spot, least, kind = at, gap, F.kinds()[id] end
@@ -1057,6 +1307,13 @@ function F.takeLoot(root) -- true while it is busy with that
     return true
 end
 
+function F.leave() -- this boss is too much for now
+    local kind = F.kinds()[F.bossNow]
+    giveUp(F.bossNow, 1200)
+    F.bossNow, F.backs, target = nil, 0, nil
+    if kind then UI:notify("Left a boss", kind.name .. " is too strong for now. Trying again in 20 minutes.", "warning", 8) end
+end
+
 local think = safe("Auto Farm", { "autoFarm", "autoQuests" }, 1, function()
     if not farming() then return end
     local char, hum, root = kit.parts()
@@ -1069,6 +1326,10 @@ local think = safe("Auto Farm", { "autoFarm", "autoQuests" }, 1, function()
     elseif char:GetAttribute("Mounted") == true then
         F.doing = "Get off your mount first"
         return stand()
+    elseif G.scene() then
+        F.doing = "In a conversation"
+        F.answer()
+        return stand()
     end
     G.borrow("AutoM1", true)
     if on.useSkills then G.borrow("AutoSkills", true) else G.giveBack("AutoSkills") end
@@ -1077,11 +1338,16 @@ local think = safe("Auto Farm", { "autoFarm", "autoQuests" }, 1, function()
     if on.takeDrops then G.borrow("ItemMagnet", true) else G.giveBack("ItemMagnet") end
     if os.clock() - touchedAt < 2 then
         F.doing = "You are walking"
-        M.route, M.straight, M.away, M.mark = nil, nil, nil, nil
-        return
+        return stand()
     end
     local list, health = G.foes(), hum.Health / math.max(hum.MaxHealth, 1) * 100
-    if on.backOff and health < backAt then F.resting = true elseif not on.backOff or health >= restTill then F.resting = false end
+    if on.backOff and health < backAt then
+        if not F.resting and F.bossNow and target and target.kind == F.bossNow then -- it heals while you do, so don't do this forever
+            F.backs += 1
+            if F.backs >= 4 then F.leave() end
+        end
+        F.resting = true
+    elseif not on.backOff or health >= restTill then F.resting = false end
     if F.resting then
         local close = {}
         for _, foe in ipairs(list) do if (foe.root.Position - root.Position).Magnitude < 60 then table.insert(close, foe) end end
@@ -1096,11 +1362,16 @@ local think = safe("Auto Farm", { "autoFarm", "autoQuests" }, 1, function()
         return
     end
     local wanted, busy
-    if on.autoQuests then wanted, busy = F.quests(root) end
+    if on.autoQuests then
+        busy = F.visit(root, G.need("Data", "Quests"), F.active())
+        if not busy then wanted, busy = F.quests(root) end
+    end
     if busy then
         G.run(on.sprint and (M.route or M.straight) ~= nil and G.stamina(char) > 0.35, char)
         return
     end
+    F.bossNow = on.bosses and F.boss(root, wanted or {}) or nil
+    if F.bossNow then wanted = { [F.bossNow] = true } end
     if not wanted and on.autoFarm then
         local id = F.pick
         if not id or not F.kinds()[id] then id = F.best(root) end
@@ -1129,6 +1400,8 @@ UI:loop(0.5, function()
     if wasAlive and not living and farming() then
         table.insert(F.deaths, os.clock())
         F.resting, F.fade.at = false, nil
+        if F.bossNow then F.leave() end
+        if on.autoQuests and F.going then giveUp(F.going, 1200) end -- the way there is too dangerous for now
         local recent = 0
         for _, at in ipairs(F.deaths) do if os.clock() - at < 600 then recent += 1 end end
         if recent >= 3 then
@@ -1153,16 +1426,31 @@ UI:loop(1, function()
     farmGrid.setMany({ doing = F.doing, level = tostring(G.level()), kills = tostring(F.kills), xp = hours > 0.008 and commas(F.gained / hours) or "-" })
     local Q = G.module("Data", "Quests")
     if not Q then return end
-    local lines = {}
+    local lines, count = {}, 0
     for id, progress in pairs(F.active()) do
         local quest = Q.Definitions[id]
-        if quest then table.insert(lines, ("%s: %d of %d"):format(tostring(quest.Name), progress, tonumber(quest.Objective.Count) or 1)) end
+        if quest then
+            table.insert(lines, ("%s: %d of %d"):format(tostring(quest.Name), progress, tonumber(quest.Objective.Count) or 1))
+            if not quest.Outside then count += 1 end
+        end
     end
     table.sort(lines)
-    local count = #lines
     if F.said then table.insert(lines, "The board said: " .. F.said) end
     local text = #lines > 0 and table.concat(lines, "\n") or "Nothing taken yet."
     if questText.Text ~= text then questText.Text = text end
+    local _, _, root = kit.parts()
+    local bosses = {}
+    for id, kind in pairs(F.kinds()) do
+        if kind.boss and not kind.skip and root and F.near(kind, root.Position) < TOO_FAR then
+            local up, back = F.bossUp(id)
+            local state = not F.fair(kind) and "too strong for you yet" or isBlocked(id) and "left alone for a while" or up and "there now" or back and ("back in %d:%02d"):format(back // 60, back % 60) or "not there"
+            table.insert(bosses, { level = kind.level, text = ("%s (level %d): %s"):format(kind.name, kind.level, state) })
+        end
+    end
+    table.sort(bosses, function(a, b) return a.level == b.level and a.text < b.text or a.level < b.level end)
+    for i, boss in ipairs(bosses) do bosses[i] = boss.text end
+    local list = #bosses > 0 and table.concat(bosses, "\n") or "No bosses here that you can walk to."
+    if F.bossText.Text ~= list then F.bossText.Text = list end
     local ok, left = pcall(outside, Q.SecondsLeft, workspace:GetServerTimeNow())
     questGrid.setMany({ active = ("%d of %d"):format(count, tonumber(Q.MaxActive) or 3), board = ok and tonumber(left) and ("%d:%02d"):format(left // 60, left % 60) or "-" })
 end)
