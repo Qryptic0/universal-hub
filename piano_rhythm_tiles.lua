@@ -26,7 +26,7 @@
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local shared = env._UniversalHub -- set by hub.lua, which keeps a copy of every download for when GitHub is down
 local function download(url) return shared and shared.get(url) or game:HttpGet(url, true) end
-local CoolGUI = loadstring(download("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.13/library.lua"))()
+local CoolGUI = loadstring(download("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.14/library.lua"))()
 
 local RunService = game:GetService("RunService")
 local LocalPlayer = game:GetService("Players").LocalPlayer
@@ -34,7 +34,7 @@ local LocalPlayer = game:GetService("Players").LocalPlayer
 local UI = CoolGUI.new({
     title        = "Piano Rhythm Tiles",
     subtitle     = "Yoki",
-    version      = "v1.1",
+    version      = "v1.2",
     glyph        = "P",
     theme        = "obsidian",
     configFolder = "PianoRhythmTiles",
@@ -137,8 +137,12 @@ local function play()
 end
 
 local WORDS = { countdown = "Starting", playing = "Playing", gated = "Playing", paused = "Paused", resuming = "Starting again", failed = "Missed a tile" }
+local opened = os.clock()
 local function look()
-    if not Engine then return find() end
+    if not Engine then
+        if os.clock() - opened > 60 then seen.status = "Can't find the game's player" end -- or it looks as if the hub just waits
+        return find()
+    end
     local s, word = Engine.stats(), WORDS[Engine.phase()]
     if word and not mine() then word = "Duel: you play" end
     seen.status = word or "Waiting for a song"
