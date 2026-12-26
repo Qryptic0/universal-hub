@@ -32,7 +32,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Treasure Hunt",
     subtitle     = "Digs, sells and rebirths for you",
-    version      = "v1.15",
+    version      = "v1.16",
     glyph        = "T",
     theme        = "obsidian",
     configFolder = "TreasureHuntSimulator",
@@ -1692,35 +1692,74 @@ end
 do
     local giving = tabCrates:addGroup("Send Crates", true)
     local giftPick, giftCount, sending = 1, 1, false
-    local giftTo = giving:addPlayerDropdown("Send To", "Players in this server.", { excludeSelf = true })
+    -- Coin crates go out without a question, so nobody is picked until you do it, also when the one you picked leaves
+    local function people(leaving)
+        local list = { { label = "Pick a player" } }
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LocalPlayer and plr ~= leaving then
+                table.insert(list, { label = plr.DisplayName == plr.Name and plr.Name or plr.DisplayName .. " (@" .. plr.Name .. ")", player = plr })
+            end
+        end
+        table.insert(list, { label = "Everyone in this server", all = true })
+        return list
+    end
+    local giftTo = giving:addDropdown("Send To", "One player, or everyone at the bottom of the list.", people(), 1, function() end)
+    local function refresh(leaving)
+        local chosen, list, keepAt = giftTo.get(), people(leaving), 1
+        for i, item in ipairs(list) do
+            if chosen and (item.all and chosen.all or item.player and item.player == chosen.player) then keepAt = i end
+        end
+        giftTo.setOptions(list, keepAt)
+    end
+    UI:track(Players.PlayerAdded:Connect(function() refresh() end))
+    UI:track(Players.PlayerRemoving:Connect(refresh))
     if #giftNames > 0 then
         giving:addDropdown("Which Crate to Send", "Price for one. In rubies, unless it says coins.", giftNames, 1, function(_, i) giftPick = i or giftPick end, "giftCrate")
     end
     giving:addNumberBox("How Many", "The game allows 100 at a time.", 1, 100, giftCount, function(v) giftCount = math.floor(v) end, { step = 1, flag = "giftCount" })
-    giving:addButton("Send", "Buys new ones for them. Crates you already own can only be traded. Asks first.", "Send", function()
-        local chosen = giftTo.get() -- read now: the list changes when players come and go
-        local crate, plr, count = gifts[giftPick], chosen and chosen.player, giftCount
-        if not (ready and me and crate) then return UI:notify("Can't send yet", "Your numbers have not loaded. Try again in a moment.", "warning") end
-        if not plr or not table.find(Players:GetPlayers(), plr) then return UI:notify("Pick a player", "There is nobody selected who is in this server.", "warning") end
+    local function send(crate, to, count)
+        if sending then return UI:notify("Still sending", "Wait until the last ones are on their way.", "info") end
+        sending = true
         local kind = crate.rubies and "rubies" or "coins"
-        local total = (crate.rubies or crate.coins) * count
-        if me[kind] < total then return UI:notify("Not enough " .. kind, ("That costs %s and you have %s."):format(short(total), short(me[kind])), "warning") end
+        local cost = (crate.rubies or crate.coins) * count
         local what = ("%dx %s"):format(count, crate.title)
-        UI:confirm("Send crates?", ("%s to %s (@%s) for %s %s. You can't get them back."):format(what, plr.DisplayName, plr.Name, short(total), kind), function()
-            if sending then return end
-            if not table.find(Players:GetPlayers(), plr) then return UI:notify("Not sent", plr.Name .. " left the server.", "warning") end
-            poll()
-            local before = me[kind]
-            if before < total then return UI:notify("Not sent", "You don't have enough " .. kind .. " any more.", "warning") end
-            sending = true
-            Events.BuyCrate:FireServer(crate.obj, plr.Name, count)
-            local paid = waitFor(4, function() return me[kind] < before end)
-            sending = false
-            if paid then
-                UI:notify("Sent", what .. " to " .. plr.Name .. ".", "success")
-            elseif UI:isAlive() then
-                UI:notify("Probably not sent", "Your " .. kind .. " did not go down. Check them before you try again.", "warning", 8)
+        local sent, unsure, short_ = {}, {}, false
+        for _, plr in ipairs(to) do
+            if not UI:isAlive() then break end
+            if table.find(Players:GetPlayers(), plr) then
+                poll()
+                local before = me[kind]
+                if before < cost then short_ = true break end
+                Events.BuyCrate:FireServer(crate.obj, plr.Name, count)
+                table.insert(waitFor(#to > 1 and 2 or 4, function() return me[kind] < before end) and sent or unsure, plr.Name)
             end
+        end
+        sending = false
+        if not UI:isAlive() then return end
+        if #sent > 0 then UI:notify("Sent", what .. " to " .. (#sent == 1 and sent[1] or #sent .. " players") .. ".", "success") end
+        if #unsure > 0 then
+            UI:notify("Probably not sent", ("Your %s did not go down for %s. Check them before you try again."):format(kind, table.concat(unsure, ", ")), "warning", 8)
+        end
+        if short_ then UI:notify("Not enough " .. kind, #sent + #unsure > 0 and "The others got nothing." or "Nothing was sent.", "warning", 8)
+        elseif #sent + #unsure == 0 then UI:notify("Not sent", "They left the server.", "warning") end
+    end
+    giving:addButton("Send", "Buys new ones for them. Asks first only when it costs rubies.", "Send", function()
+        local chosen = giftTo.get() -- read now: the list changes when players come and go
+        local crate, count, to = gifts[giftPick], giftCount, {}
+        if not (ready and me and crate) then return UI:notify("Can't send yet", "Your numbers have not loaded. Try again in a moment.", "warning") end
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LocalPlayer and chosen and (chosen.all or chosen.player == plr) then table.insert(to, plr) end
+        end
+        if #to == 0 then
+            return UI:notify(chosen and chosen.all and "Nobody else here" or "Pick a player", chosen and chosen.all and "You are alone in this server." or "Choose who gets them in Send To.", "warning")
+        end
+        local kind = crate.rubies and "rubies" or "coins"
+        local total = (crate.rubies or crate.coins) * count * #to
+        if me[kind] < total then return UI:notify("Not enough " .. kind, ("That costs %s and you have %s."):format(short(total), short(me[kind])), "warning") end
+        if kind == "coins" then return send(crate, to, count) end
+        local who = #to == 1 and ("%s (@%s)"):format(to[1].DisplayName, to[1].Name) or "each of " .. #to .. " players"
+        UI:confirm("Send crates?", ("%dx %s to %s for %s rubies%s. You can't get them back."):format(count, crate.title, who, short(total), #to > 1 and " in total" or ""), function()
+            send(crate, to, count)
         end, { confirmText = "Send" })
     end)
 end
