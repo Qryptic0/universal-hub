@@ -25,13 +25,22 @@
 --   A red ring can be parried, a yellow one (Unparryable) only dodged. The game refuses a dodge in the middle of a swing.
 --     Without a ring: the Fire King's fireballs and tornados (effect FireKing with Position and Delay, or From, To and RushAt), Lazy's tornado
 --     (effect LazyGolem) and thrown things (effect MobProjectile). The Fire King's breath has a ring, but burns on for a second after it.
+--   The portal is a wall 45 studs wide: every way that crosses it by accident ends in the arena, so routes go around it.
+--   Gear: the bag is Data.Inventory (a folder per item, with ItemId, Quality and UpgradeLevel), what you wear is Data.Equipment. The bag screen sends
+--     request "Inventory" with { Action = "Equip", "EquipArmor", "EquipAccessory" or "UnequipAccessory", Id = the folder's name }.
+--     Damage per second = Damage * quality * (1 + 5% per upgrade) * (1 + tree + race + lineage) * critical hits * attack speed / AttackSpeed (seconds per swing).
+--     Every kind of weapon has its own skill tree with its own points. Total weight 15 makes your build Medium, 55 Heavy. Light gets stamina back faster.
+--   Forge: request "Forge" with { Action = "Craft", Id = recipe } or { Action = "Upgrade", Id = the weapon's folder name }, within 18 studs of the blacksmith's ForgeSpot.
+--     Recipes, Upgrades and Quality are in Modules.Data. The forge no longer sells Iron and Wood, only the merchant does. Merging is for Dwarfs, armour has no upgrades.
 --   Drops are folders ItemDrop and SkillDrop in the workspace, with the owner's username on a label. The setting Item magnet brings yours to you.
 -- Left alone on purpose:
 --   Everything for admins, testers and developers (AdminPanel, TesterPanel, Observe and so on), spins, Crowns and Robux.
 --   Speed, fly and teleports: the game has an anti-cheat and staff who can look at your screen. This hub does not hide from either.
--- Tried live on 2026-12-26 at level 1 to 14: the Build page, walking, farming slimes to direwolves, parrying (about 9 of 10 worked), dodging a direwolf,
---   taking quests at the Town board and finishing them, their chests opening by themselves, the item magnet, beating Lazy without losing health.
--- Not tried live: PvP, healing, Lazy Dave, taking a boss quest, and getting out of the Fire King's fire (that is made from a recording of a fight).
+-- Tried live on 2026-12-26 at level 1 to 15: the Build page, walking, farming slimes to direwolves, parrying (about 9 of 10 worked), dodging a direwolf,
+--   taking quests at the Town board and finishing them, their chests opening by themselves, the item magnet, beating Lazy, fighting Mossback Elder,
+--   walking in and out of the arena, putting on better armour.
+-- Not tried live: PvP, healing, Lazy Dave, taking a boss quest, anything at the forge, changing weapon or accessories, the way around the portal,
+--   and getting out of the Fire King's fire (that is made from a recording of a fight).
 
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local shared = env._UniversalHub -- set by hub.lua, which keeps a copy of every download for when GitHub is down
@@ -47,7 +56,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Ascendia Online",
     subtitle     = "Yoki",
-    version      = "v1.2",
+    version      = "v1.3",
     glyph        = "A",
     theme        = "obsidian",
     configFolder = "AscendiaOnline",
@@ -58,6 +67,7 @@ local on = kit.on
 local catMain, catWorld, catMisc = UI:addCategory("Main"), UI:addCategory("World"), UI:addCategory("Misc")
 local tabBuild = UI:addTab("Build", catMain, { icon = "star" })
 local tabFarm = UI:addTab("Farm", catMain, { icon = "sword" })
+local tabGear = UI:addTab("Gear", catMain, { icon = "bag" })
 local tabAlive = UI:addTab("Stay Alive", catMain, { icon = "shield" })
 local tabPvp = UI:addTab("PvP", catMain, { icon = "swords" })
 local tabPlayers = UI:addTab("Players", catWorld, { icon = "users" })
@@ -231,16 +241,17 @@ function G.run(want, char)
     if G.press("Run", not want and hold and Enum.UserInputState.End or Enum.UserInputState.Begin) then running = want end
 end
 
-local quests
-function G.takeQuest(id, answer) -- answer(ok, message) comes from one of the game's threads: only write things down in it
-    if not quests then
+local requests = {}
+function G.ask(name, ask, answer) -- as the game's own menus do. answer(ok, message, all) comes from one of the game's threads: only write things down in it
+    if not requests[name] then
         local net = G.need("Packages", "NetRay")
-        quests = outside(net.RegisterRequestEvent, net, "Quests", { timeout = 10 })
+        requests[name] = outside(net.RegisterRequestEvent, net, name, { timeout = 10 })
     end
     outside(function()
-        quests:Request({ Action = "Take", Id = id }):andThen(function(got)
-            answer(type(got) == "table" and got.ok == true, type(got) == "table" and got.message)
-        end):catch(function() answer(false, "the server did not answer") end)
+        requests[name]:Request(ask):andThen(function(got)
+            got = type(got) == "table" and got or {}
+            answer(got.ok == true, got.message, got)
+        end):catch(function() answer(false, "the server did not answer", {}) end)
     end)
 end
 
@@ -668,6 +679,23 @@ local function ground(spot, up, down)
     local floor = ray(spot + Vector3.new(0, up, 0), Vector3.new(0, -down, 0))
     return floor and floor.Position
 end
+local function intoGate(a, b) -- whether this way runs into a portal, a wall of light 45 studs wide: nil or the spots next to it
+    local gates = workspace:FindFirstChild("ArenaPortals")
+    for _, gate in ipairs(gates and gates:GetChildren() or {}) do
+        local wall = gate:FindFirstChild("PortalSurface", true)
+        local frame = wall and wall.CFrame or gate:GetPivot()
+        local middle, look = frame.Position, flat(frame.LookVector)
+        if flat(middle - a).Magnitude < 500 and look.Magnitude > 0.1 then
+            look = look.Unit
+            local side = Vector3.new(-look.Z, 0, look.X)
+            local ax, az, bx, bz = (a - middle):Dot(side), (a - middle):Dot(look), (b - middle):Dot(side), (b - middle):Dot(look)
+            if math.abs(bx) < 26 and math.abs(bz) < 4 or az * bz < 0 and math.abs(ax + (bx - ax) * az / (az - bz)) < 26 then
+                return { middle + side * 34, middle - side * 34 }
+            end
+        end
+    end
+    return nil
+end
 local function findRoute(from, goal, near)
     M.finding = true
     task.spawn(function()
@@ -693,11 +721,26 @@ local function findRoute(from, goal, near)
                 local to = try()
                 if to then
                     path:ComputeAsync(from, to)
-                    local points = path.Status == Enum.PathStatus.Success and path:GetWaypoints() or {}
-                    if #points > 1 then
-                        found = { goal = goal, points = points, i = 2 }
-                        return
+                    local function follow() -- not through a portal by accident. Second value: the spots next to that portal
+                        local points = path.Status == Enum.PathStatus.Success and path:GetWaypoints() or {}
+                        for i = 2, #points do
+                            local sides = intoGate(points[i - 1].Position, points[i].Position)
+                            if sides then return false, sides end
+                        end
+                        if #points > 1 then found = { goal = goal, points = points, i = 2 } end
+                        return found ~= nil
                     end
+                    local good, sides = follow()
+                    sides = sides or {}
+                    table.sort(sides, function(a, b) return flat(a - from).Magnitude + flat(a - goal).Magnitude < flat(b - from).Magnitude + flat(b - goal).Magnitude end)
+                    for _, side in ipairs(sides) do -- walk around it
+                        local at = not good and flat(side - from).Magnitude > 8 and ground(side, 20, 80)
+                        if at then
+                            path:ComputeAsync(from, at)
+                            good = follow()
+                        end
+                    end
+                    if good then return end
                 end
             end
         end)
@@ -724,7 +767,7 @@ local function walkStep(root, spot, near, key) -- true when you are there
         M.stuck, M.lost = 0, 0
         return true
     end
-    if gap < 35 and clearWay(root.Position, spot) then
+    if gap < 35 and clearWay(root.Position, spot) and not intoGate(root.Position, spot) then
         M.route, M.straight = nil, spot
     else
         M.straight = nil
@@ -768,7 +811,7 @@ local function wayOut(root, list) -- the direction that keeps the most room to t
         local dir = Vector3.new(math.cos(a), 0, math.sin(a))
         local to, room = root.Position + dir * 14, math.huge
         for _, foe in ipairs(list) do room = math.min(room, flat(foe.root.Position - to).Magnitude) end
-        if ray(root.Position, dir * 10) then room -= 40 end
+        if ray(root.Position, dir * 10) or intoGate(root.Position, to) then room -= 40 end
         if not ray(to + Vector3.new(0, 3, 0), Vector3.new(0, -20, 0)) then room -= 60 end -- a cliff or water
         if not most or room > most then best, most = dir, room end
     end
@@ -784,7 +827,7 @@ function G.escape(from, out) -- the way to the closest spot where nothing comes 
             local a = i * math.pi / 8
             local dir = Vector3.new(math.cos(a), 0, math.sin(a))
             local spot = from + dir * far
-            if (not most or dir:Dot(out) > most) and not risky(spot, 3.6) and not ray(from, dir * far) and ray(spot + Vector3.new(0, 3, 0), Vector3.new(0, -20, 0)) then best, most = spot, dir:Dot(out) end
+            if (not most or dir:Dot(out) > most) and not risky(spot, 3.6) and not ray(from, dir * far) and not intoGate(from, spot) and ray(spot + Vector3.new(0, 3, 0), Vector3.new(0, -20, 0)) then best, most = spot, dir:Dot(out) end
         end
         if best then
             M.hide = { spot = best, since = os.clock() }
@@ -1086,7 +1129,7 @@ function F.quests(root) -- which monsters the quests need. Second value: busy wa
         end
         F.doing, F.asking = "Taking a quest", os.clock()
         local id = pick.id
-        G.takeQuest(id, function(ok, message)
+        G.ask("Quests", { Action = "Take", Id = id }, function(ok, message)
             F.asking = nil
             F.refused[id] = os.clock() + (ok and 5 or 300)
             if not ok then F.said = tostring(message or "no reason given") end
@@ -1314,6 +1357,367 @@ function F.leave() -- this boss is too much for now
     if kind then UI:notify("Left a boss", kind.name .. " is too strong for now. Trying again in 20 minutes.", "warning", 8) end
 end
 
+-- === GEAR ===
+local E = { kind = 1, upTo = 5, keep = 500, defs = {}, refused = {}, askedAt = -10, fails = 0 }
+E.KINDS = { "Any kind", "The kind I use now", "One-handed", "Two-handed", "Rapier", "Spear", "Scythe", "Ranged" }
+E.CLASSES = { [3] = "OneHanded", [4] = "TwoHanded", [5] = "Rapier", [6] = "Spear", [7] = "Scythe", [8] = "Ranged" }
+E.QUALITY = 62 -- what the forge gives on average
+E.SOON = 2 -- something in your bag that you can use within this many levels counts: nothing is made that it would replace
+
+function E.ready()
+    for _, name in ipairs({ "Weapons", "Armors", "Accessories", "Quality", "Upgrades", "Balance", "Builds", "SkillTrees", "Recipes", "Rarities", "Races", "Lineages" }) do
+        if not G.module("Data", name) then return false end
+    end
+    return true
+end
+function E.refuse(key, seconds) E.refused[key] = os.clock() + seconds end
+function E.isRefused(key) return (E.refused[key] or 0) > os.clock() end
+function E.def(folder, id)
+    local key = folder .. "." .. id
+    if E.defs[key] == nil then
+        local ok, got = pcall(outside, G.need("Data", folder).GetByName, id)
+        E.defs[key] = ok and type(got) == "table" and got or false
+    end
+    return E.defs[key] or nil
+end
+function E.named(id) -- name and rarity of anything
+    local ok, _, rarity, def = pcall(outside, G.need("Data", "Rarities").FindItem, id)
+    return ok and type(def) == "table" and def.DisplayName or (tostring(id):gsub("(%l)(%u)", "%1 %2")), ok and rarity or "Common"
+end
+function E.title(item) return tostring(item.def.DisplayName or item.id) .. (item.upgrade > 0 and " +" .. item.upgrade or "") end
+function E.have(name) return tonumber(G.saved(LocalPlayer, "Inventory", "Materials", name)) or 0 end
+function E.marks() return tonumber(G.saved(LocalPlayer, "Currencies", "Marks")) or 0 end
+function E.worn(slot) return G.saved(LocalPlayer, "Equipment", "Accessories", slot) or "" end
+function E.bag(folder)
+    local list, data = {}, LocalPlayer:FindFirstChild("Data")
+    local at = data and data:FindFirstChild("Inventory")
+    at = at and at:FindFirstChild(folder)
+    for _, item in ipairs(at and at:GetChildren() or {}) do
+        local function of(name)
+            local value = item:FindFirstChild(name)
+            return value and value:IsA("ValueBase") and value.Value or nil
+        end
+        local id = of("ItemId")
+        local def = type(id) == "string" and E.def(folder, id)
+        if def then
+            table.insert(list, { uid = item.Name, id = id, def = def, level = tonumber(def.LevelRequirement) or 1, quality = tonumber(of("Quality")), upgrade = tonumber(of("UpgradeLevel")) or 0, merge = tonumber(of("Merge")) or 0 })
+        end
+    end
+    return list
+end
+
+function E.mastery(def) -- which skill tree a weapon uses, and what your points in it add
+    local trees = G.need("Data", "SkillTrees")
+    local ok, name, got = pcall(outside, function()
+        local name = trees.TreeFor(def)
+        local nodes = trees.WithGiven(name, trees.Decode(G.saved(LocalPlayer, "SkillTrees", name)), G.saved(LocalPlayer, "KeptNodes", name))
+        return name, trees.Bonuses(name, nodes, LocalPlayer:GetAttribute("Race"))
+    end)
+    if ok and type(got) == "table" then return name, got end
+    return tostring(def.Class), {}
+end
+function E.power(item) -- damage per second with your race, lineage and skill points
+    local def, family = item.def, LocalPlayer:GetAttribute("Lineage")
+    local tree, points = E.mastery(def)
+    local races, lineages = G.need("Data", "Races"), G.need("Data", "Lineages")
+    local function number(fn, ...)
+        local ok, got = pcall(outside, fn, ...)
+        return ok and tonumber(got) or 0
+    end
+    local more = 1 + (points.Damage or 0) + number(races.StatFor, LocalPlayer, "Damage") + number(lineages.DamageBonus, family, def)
+    local ok, effects = pcall(outside, lineages.Effects, family)
+    local speed = math.clamp(1 + (points.AttackSpeed or 0) + (ok and type(effects) == "table" and tonumber(effects.AttackSpeed) or 0), 0.5, 3)
+    local crit = math.clamp((tonumber(def.CriticalChance) or 0) + (points.CritChance or 0), 0, 1)
+    local times = (tonumber(def.CriticalMultiplier) or tonumber(G.need("Data", "Balance").CritMultiplier) or 2) + (points.CritDamage or 0)
+    local hit = (tonumber(def.Damage) or 0) * number(G.need("Data", "Quality").GetDamageMultiplier, item.quality) * number(G.need("Data", "Upgrades").Multiplier, item.upgrade, item.merge)
+    return hit * more * (1 + crit * (times - 1)) * speed / math.max(tonumber(def.AttackSpeed) or 0.5, 0.05), tree
+end
+function E.weapon(level, extra) -- the best weapon for that level, from your bag or this extra one. Second value: the one in your hand
+    local list, worn, now = E.bag("Weapons"), G.saved(LocalPlayer, "Equipment", "WeaponId"), nil
+    for _, item in ipairs(list) do if item.uid == worn then now = item end end
+    if extra then table.insert(list, extra) end
+    local class = E.CLASSES[E.kind] or E.kind == 2 and now and now.def.Class or nil
+    local tree = now and E.mastery(now.def)
+    local best, most
+    for _, item in ipairs(list) do
+        local kind = item.def.Class
+        local fits = kind ~= "Stand" and kind ~= "Magic" and item.level <= level and (item == now or not E.isRefused(item.uid))
+        if class then fits = fits and kind == class else fits = fits and (kind ~= "Ranged" or now ~= nil and now.def.Class == "Ranged") end -- a bow needs arrows
+        if fits then
+            local own
+            item.power, own = E.power(item)
+            local score = item.power * (item == now and 1.02 or 1) / (class == nil and tree and own ~= tree and 1.15 or 1) -- another kind means other skills
+            if not most or score > most then best, most = item, score end
+        end
+    end
+    return best, now
+end
+local function weight(item) return item and tonumber(item.def.Weight) or 0 end
+function E.outfit(level, hand, extraArmor, extraThing) -- the best armour and accessories. Third value: how good that is
+    local balance, blessing = G.need("Data", "Balance"), LocalPlayer:GetAttribute("Blessing")
+    local bare = outside(balance.MaxHealth, G.level())
+    local room = on.stayLight and (tonumber(G.need("Data", "Builds").MediumFrom) or 15) - 0.01 - hand or math.huge
+    local armors, things = { { uid = "", id = "", def = {}, level = 1, upgrade = 0 } }, {}
+    local worn = G.saved(LocalPlayer, "Equipment", "Armor")
+    local function usable(item) return item.level <= level and not item.def.Cosmetic and not E.isRefused(item.uid) end
+    for _, item in ipairs(E.bag("Armors")) do if usable(item) then table.insert(armors, item) end end
+    for _, item in ipairs(E.bag("Accessories")) do if usable(item) then table.insert(things, item) end end
+    if extraArmor then table.insert(armors, extraArmor) end
+    if extraThing then table.insert(things, extraThing) end
+    for _, item in ipairs(things) do
+        local def = item.def
+        item.score = (tonumber(def.Defense) or 0) + 0.3 * (tonumber(def.StaminaRegen) or 0) + 0.2 * (tonumber(def.HealthRegen) or 0) + 0.1 * (tonumber(def.SprintBonus) or 0)
+            + (blessing == "StarPlatinum" and 0.5 * (tonumber(def.StandDamage) or 0) or 0) + ((item.uid == E.worn("Slot1") or item.uid == E.worn("Slot2")) and 0.001 or 0)
+    end
+    table.sort(things, function(a, b)
+        if a.score ~= b.score then return a.score > b.score end
+        return a.uid < b.uid
+    end)
+    local best, with, most
+    for _, armor in ipairs(armors) do
+        local left = room - weight(armor)
+        if left >= 0 or armor.uid == "" then
+            local picks, taken, extra = {}, {}, 0
+            for _, thing in ipairs(things) do
+                local part = tostring(thing.def.Slot)
+                if #picks < 2 and not taken[part] and thing.score > 0 and weight(thing) <= left then
+                    taken[part], left, extra = true, left - weight(thing), extra + thing.score
+                    table.insert(picks, thing)
+                end
+            end
+            local score = (bare + (tonumber(armor.def.Health) or 0)) / (1 - math.clamp((tonumber(armor.def.Defense) or 0) + extra, 0, 0.8))
+            score = score * (armor.uid == worn and 1.002 or 1) - weight(armor) * 0.01
+            if not most or score > most then best, with, most = armor, picks, score end
+        end
+    end
+    return best, with, most
+end
+
+-- Putting it on -----------------------------------------------------------------------------------
+function E.change(char) -- the first thing to change: what to ask the game, for which item
+    local weapon, now = E.weapon(G.level())
+    local inHand = weapon or now
+    if weapon and weapon ~= now and char:GetAttribute("StandOut") == nil then return "Equip", weapon end -- not while a stand is out
+    local armor, things = E.outfit(G.level(), weight(inHand))
+    if armor.uid ~= "" and armor.uid ~= G.saved(LocalPlayer, "Equipment", "Armor") then return "EquipArmor", armor end
+    local wanted, missing = {}, nil
+    for _, thing in ipairs(things) do
+        wanted[thing.uid] = true
+        if thing.uid ~= E.worn("Slot1") and thing.uid ~= E.worn("Slot2") then missing = missing or thing end
+    end
+    if not missing then return nil end
+    for _, slot in ipairs({ "Slot1", "Slot2" }) do -- first make room
+        local uid = E.worn(slot)
+        if uid ~= "" and not wanted[uid] and not E.isRefused(uid) then
+            return "UnequipAccessory", { uid = uid, id = "accessory", def = { DisplayName = "an accessory" }, upgrade = 0 }
+        end
+    end
+    return "EquipAccessory", missing
+end
+local function waiting() return E.busy ~= nil and os.clock() - E.busy < 12 end
+local wear = safe("Auto Equip", { "autoEquip" }, 10, function()
+    local char = kit.parts()
+    if not char or not E.ready() or G.creating() or G.scene() or #threats > 0 or waiting() or os.clock() - E.askedAt < 1.5 then return end
+    local action, item = E.change(char)
+    if not action then return end
+    E.askedAt, E.busy = os.clock(), os.clock()
+    local uid, title = item.uid, E.title(item)
+    G.ask("Inventory", { Action = action, Id = uid }, function(ok, message)
+        E.busy = nil
+        if ok then
+            E.wore = (action == "UnequipAccessory" and "Took off " or "Put on ") .. title .. "."
+        else
+            E.refuse(uid, 120)
+            E.wore = ("The game did not let you change %s: %s"):format(title, tostring(message or "no reason given"))
+        end
+    end)
+end)
+UI:loop(1, function() if on.autoEquip then wear() end end)
+
+-- At the forge ------------------------------------------------------------------------------------
+function E.spot() -- where the blacksmith is
+    local town = workspace:FindFirstChild("TownSquare")
+    local smith = town and town:FindFirstChild("blacksmith")
+    local spot = smith and smith:FindFirstChild("ForgeSpot")
+    if spot and spot:IsA("BasePart") then E.forgeAt = spot.Position end -- only there when you are close
+    if E.forgeAt then return E.forgeAt end
+    local recipes, guide = G.module("Data", "Recipes"), G.module("Data", "Onboarding")
+    local place = guide and type(guide.Places) == "table" and guide.Places.Blacksmith
+    return typeof(place) == "Vector3" and recipes and outside(recipes.CurrentFloor) == 1 and place or nil
+end
+function E.craft(level, marks) -- the best thing to make now. Second value: the best one that you are short on materials for
+    local recipes = G.need("Data", "Recipes")
+    local owned, best, wish = {}, nil, nil
+    for _, folder in ipairs({ "Weapons", "Armors", "Accessories" }) do for _, item in ipairs(E.bag(folder)) do owned[item.id] = true end end
+    local weapon, now = E.weapon(level)
+    local hand = weight(weapon or now)
+    local _, _, dressed = E.outfit(level, hand)
+    for _, id in ipairs(recipes.Order) do
+        local recipe = recipes.List[id]
+        local def = recipe and not owned[id] and not E.isRefused("craft " .. id) and E.def(recipe.Category, id)
+        local needs = def and (tonumber(outside(recipes.Level, id)) or 1)
+        if def and needs <= level and not outside(recipes.Locked, id) then
+            local made, gain = { uid = "new", id = id, def = def, level = needs, quality = E.QUALITY, upgrade = 0, merge = 0 }, 0
+            if recipe.Category == "Weapons" then
+                if E.weapon(level, made) == made and E.weapon(level + E.SOON, made) == made then gain = weapon and made.power / weapon.power - 1 or 1 end
+            else
+                local plate, thing = recipe.Category == "Armors" and made or nil, recipe.Category == "Accessories" and made or nil
+                local armor, things, score = E.outfit(level, hand, plate, thing)
+                if armor == made or table.find(things, made) then
+                    armor, things = E.outfit(level + E.SOON, hand, plate, thing)
+                    if armor == made or table.find(things, made) then gain = score / dressed - 1 end
+                end
+            end
+            if gain > 0.03 then
+                local short = {}
+                for _, need in ipairs(recipe.Materials) do
+                    local left = need[2] - E.have(need[1])
+                    if left > 0 then table.insert(short, ("%d %s"):format(left, (E.named(need[1])))) end
+                end
+                if marks - recipe.Marks < E.keep then table.insert(short, "Marks") end
+                local found = { gain = gain, title = tostring(def.DisplayName or id), short = short, big = true, key = "craft " .. id, ask = { Action = "Craft", Id = id } }
+                found.text = "Forging " .. found.title
+                if #short == 0 and (not best or gain > best.gain) then best = found end
+                if #short > 0 and (not wish or gain > wish.gain) then wish = found end
+            end
+        end
+    end
+    return best, wish
+end
+function E.upgrade(level, marks) -- the next try on your weapon. Second value: why not
+    local upgrades = G.need("Data", "Upgrades")
+    local weapon
+    for _, ahead in ipairs({ E.SOON, 0 }) do -- a better one that you can use soon is worth the crystals more
+        weapon = E.weapon(level + ahead)
+        if weapon and not E.isRefused("upgrade " .. weapon.uid) then break end
+        weapon = nil
+    end
+    if not weapon then return nil end
+    local title = E.title(weapon)
+    if weapon.def.Upgradeable == false then return nil, title .. " can't be upgraded." end
+    if weapon.upgrade >= math.min(E.upTo, tonumber(upgrades.MaxLevel) or 20) then return nil, title .. " is as high as you want it." end
+    local _, rarity = E.named(weapon.id)
+    local crystal = upgrades.Crystals[rarity]
+    local fee, have = outside(upgrades.Fee, weapon.upgrade, rarity), crystal and E.have(crystal) or 0
+    if have < 1 then return nil, ("%s needs a %s for +%d."):format(title, crystal and (E.named(crystal)) or "crystal", weapon.upgrade + 1) end
+    if marks - fee < E.keep then return nil, ("%s needs %s Marks more than you want to keep."):format(title, tostring(fee)) end
+    return { title = title, key = "upgrade " .. weapon.uid, ask = { Action = "Upgrade", Id = weapon.uid }, big = math.min(have, E.upTo - weapon.upgrade) >= 3,
+        text = ("Upgrading %s to +%d"):format(title, weapon.upgrade + 1), chance = outside(upgrades.Chance, weapon.upgrade), cost = ("1 %s (you have %d) and %s Marks"):format((E.named(crystal)), have, tostring(fee)) }
+end
+function E.plan() -- what to do at the forge. Also writes the text for the page
+    local level, marks, lines, job = G.level(), E.marks(), {}, nil
+    if on.forgeCraft then
+        local best, wish = E.craft(level, marks)
+        job = best
+        if best then table.insert(lines, ("Next: %s, %.0f%% better than what you have."):format(best.text, best.gain * 100)) end
+        if wish then table.insert(lines, ("Worth saving for: %s. Still needs %s."):format(wish.title, table.concat(wish.short, ", "))) end
+    end
+    if on.forgeUpgrade then
+        local try, why = E.upgrade(level, marks)
+        if try then table.insert(lines, ("%s: %s, %.0f%% chance. Takes %s."):format(job and "Then" or "Next", try.text, try.chance * 100, try.cost)) end
+        if why then table.insert(lines, why) end
+        job = job or try
+    end
+    if #lines == 0 then table.insert(lines, "Nothing you can forge is better than what you have.") end
+    E.job, E.planned = job, table.concat(lines, "\n")
+end
+function E.order(job) -- only at the forge
+    if waiting() or os.clock() - E.askedAt < 2.2 then return end -- by hand it is a hold of 1.4 seconds
+    if (tonumber(LocalPlayer:GetAttribute("CombatUntil")) or 0) > workspace:GetServerTimeNow() then return end
+    E.askedAt, E.busy, E.job = os.clock(), os.clock(), nil
+    G.ask("Forge", job.ask, function(ok, message, got)
+        E.busy = nil
+        if ok then
+            E.fails = 0
+            if job.ask.Action == "Craft" then
+                E.forged = "Forged " .. job.title .. "."
+            else
+                E.forged = got.Success and ("%s held: now +%s."):format(job.title, tostring(got.Level)) or job.title .. ": the upgrade did not hold."
+            end
+        else
+            E.fails += 1
+            E.refuse(job.key, 600)
+            E.forged = "The forge said: " .. tostring(message or "no reason given")
+        end
+    end)
+end
+function E.close(root)
+    local spot = E.spot()
+    return spot ~= nil and flat(spot - root.Position).Magnitude <= 15 and math.abs(spot.Y - root.Position.Y) < 10
+end
+function E.forge(root) -- for think(): true while it is busy with that
+    if target and target.close and target.hum.Health > 0 and target.model.Parent then return false end -- first finish the fight
+    local spot = E.spot()
+    if not spot or isBlocked("forge") or not (E.job or E.trip and (waiting() or os.clock() - E.askedAt < 4)) then
+        E.trip = nil
+        return false
+    end
+    if not E.trip then
+        local far = walkLength(root.Position, spot)
+        if far > TOO_FAR or far > 200 and not (E.job.big and os.clock() - (E.went or -1000) > 900) then return false end -- a long walk only for something that is worth it
+        E.trip = os.clock()
+    end
+    if E.fails >= 3 or os.clock() - E.trip > 420 then
+        E.trip, E.fails = nil, 0
+        giveUp("forge", 900)
+        return false
+    end
+    F.doing = "Walking to the forge"
+    if not walkTo(root, spot, 13, "forge") then return not isBlocked("forge") end
+    E.went = os.clock()
+    F.doing = E.job and E.job.text or "At the forge"
+    if E.job then E.order(E.job) end
+    return true
+end
+local plan = safe("Auto Forge", { "autoForge" }, 20, function()
+    if not E.ready() then return end
+    E.plan()
+    local _, _, root = kit.parts()
+    if on.autoForge and not farming() and E.job and root and not G.creating() and E.close(root) then E.order(E.job) end -- you walked there yourself
+end)
+UI:loop(2, function() plan() end)
+
+local equipGroup = tabGear:addGroup("Auto Equip", true)
+local equipRow = kit.toggle(equipGroup, "Auto Equip Best", "Puts on the best weapon, armour and accessories from your bag, also right after you get them. Your own choice is changed back while this is on.", "autoEquip", false)
+UI:foldUnder(equipRow,
+    equipGroup:addDropdown("Weapon Kind", "With Any kind it stays with your own kind, unless another one is at least 15% stronger: your skills belong to the kind of weapon.", E.KINDS, 1, function(_, i) E.kind = i or 1 end, "gearKind"),
+    kit.toggle(equipGroup, "Stay Light", "Only armour and accessories that keep your build Light: more stamina for parries and dodges, but less health.", "stayLight", false))
+E.wearText = equipGroup:addLabel("-")
+
+local forgeGroup = tabGear:addGroup("Auto Forge", true)
+local forgeRow = kit.toggle(forgeGroup, "Auto Forge", "Walks to the blacksmith during Auto Farm or Auto Quests when there is something worth it, or works when you stand there yourself. Uses up your materials, crystals and Marks.", "autoForge", false)
+UI:foldUnder(forgeRow,
+    kit.toggle(forgeGroup, "Forge Better Gear", "Makes a weapon, armour or accessory when you have the materials and it is better than what you own, also than what you can use within 2 levels.", "forgeCraft", true),
+    kit.toggle(forgeGroup, "Upgrade Your Weapon", "Goes for the weapon you use, or a better one you can use within 2 levels. An upgrade can fail: then the crystal and the Marks are gone, the weapon stays.", "forgeUpgrade", true),
+    forgeGroup:addSlider("Upgrade Up To", "5% more damage each. The chance starts at 95% and drops about 4 points per level.", 1, 20, E.upTo, function(v) E.upTo = v end, { prefix = "+", flag = "upgradeTo" }),
+    forgeGroup:addSlider("Marks to Keep", "Auto Forge never goes below this.", 0, 20000, E.keep, function(v) E.keep = v end, { step = 100, flag = "keepMarks" }))
+E.forgeText = forgeGroup:addLabel("-")
+forgeGroup:addLabel("It never sells, dismantles or rerolls anything, and never uses Crowns.")
+UI:loop(1, function()
+    local lines = {}
+    local ok = E.ready() and kit.parts() and pcall(function()
+        local level = G.level()
+        local weapon, now = E.weapon(level)
+        local armor, things = E.outfit(level, weight(weapon or now))
+        if weapon then table.insert(lines, ("Weapon: %s, %.1f damage per second%s"):format(E.title(weapon), weapon.power, weapon == now and "" or " (not in your hand)")) end
+        if armor.uid ~= "" then table.insert(lines, ("Armour: %s, %d health%s"):format(E.title(armor), tonumber(armor.def.Health) or 0, armor.uid == G.saved(LocalPlayer, "Equipment", "Armor") and "" or " (not on)")) end
+        for _, thing in ipairs(things) do table.insert(lines, ("Accessory: %s%s"):format(E.title(thing), (thing.uid == E.worn("Slot1") or thing.uid == E.worn("Slot2")) and "" or " (not on)")) end
+        for ahead = 1, 10 do
+            local later = E.weapon(level + ahead)
+            if later and later ~= weapon and later.uid ~= (weapon or later).uid then
+                table.insert(lines, ("From level %d: %s"):format(level + ahead, E.title(later)))
+                break
+            end
+        end
+    end)
+    if not ok or #lines == 0 then lines = { "Waiting for the game to load." } else table.insert(lines, 1, "Your best gear") end
+    if E.wore then table.insert(lines, E.wore) end
+    local text = table.concat(lines, "\n")
+    if E.wearText.Text ~= text then E.wearText.Text = text end
+    text = (E.planned or "Waiting for the game to load.") .. (E.forged and "\n" .. E.forged or "")
+    if E.forgeText.Text ~= text then E.forgeText.Text = text end
+end)
+
 local think = safe("Auto Farm", { "autoFarm", "autoQuests" }, 1, function()
     if not farming() then return end
     local char, hum, root = kit.parts()
@@ -1359,6 +1763,10 @@ local think = safe("Auto Farm", { "autoFarm", "autoQuests" }, 1, function()
     end
     if (on.openChests or on.takeDrops) and F.takeLoot(root) then
         G.run(on.sprint and M.route ~= nil and G.stamina(char) > 0.35, char)
+        return
+    end
+    if on.autoForge and E.forge(root) then
+        G.run(on.sprint and (M.route or M.straight) ~= nil and G.stamina(char) > 0.35, char)
         return
     end
     local wanted, busy

@@ -1,5 +1,5 @@
 -- A small copy of the game: flat ground, monsters that can be beaten, marked attacks, quest boards and the game's own settings.
--- parts: 5
+-- parts: 6
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local RS = game:GetService("ReplicatedStorage")
@@ -48,7 +48,17 @@ local function saves(plr, level, weapon)
     value("NumberValue", "RaceRolls", data, 5)
     value("NumberValue", "LineageRolls", data, 5)
     value("NumberValue", "BlessingRolls", data, 0)
-    value("StringValue", "Weapon", make("Folder", "Equipment", data), weapon)
+    local wears = make("Folder", "Equipment", data)
+    value("StringValue", "Weapon", wears, weapon)
+    value("StringValue", "WeaponId", wears, "")
+    value("StringValue", "Armor", wears, "")
+    local slots = make("Folder", "Accessories", wears)
+    value("StringValue", "Slot1", slots, "")
+    value("StringValue", "Slot2", slots, "")
+    local bag = make("Folder", "Inventory", data)
+    for _, name in ipairs({ "Weapons", "Armors", "Accessories", "Materials" }) do make("Folder", name, bag) end
+    value("NumberValue", "Marks", make("Folder", "Currencies", data), 0)
+    make("Folder", "SkillTrees", data)
     local quests = make("Folder", "Quests", data)
     make("Folder", "Active", quests)
     make("Folder", "Taken", quests)
@@ -74,7 +84,32 @@ local MOBS = {
     Titan = { displayName = "Titan", level = 30, health = 60, experience = 900, boss = true },
 }
 module("Data", "Mobs", { GetByName = function(id) return MOBS[id] end })
-module("Data", "Weapons", { GetByName = function(id) return id == "Bow" and { Class = "Bow", Projectile = { Range = 120 } } or id == "IronSpear" and { Class = "Spear" } or nil end })
+local function gun(class, level, damage, swing, crit, more) return { Class = class, LevelRequirement = level, Damage = damage, AttackSpeed = swing, CriticalChance = crit, Weight = more or 6 } end
+local GEAR = {
+    Weapons = { Bow = { Class = "Bow", Projectile = { Range = 120 } }, IronSpear = gun("Spear", 1, 4, 0.5, 0), LongSpear = gun("Spear", 5, 5, 0.5, 0), GreatSpear = gun("Spear", 7, 9, 0.5, 0), KingSpear = gun("Spear", 20, 50, 0.5, 0),
+        Knife = gun("OneHanded", 1, 5.5, 0.5, 0), Katana = gun("OneHanded", 1, 9, 0.5, 0), ForgeSpear = gun("Spear", 5, 7, 0.5, 0), LongBow = { Class = "Ranged", LevelRequirement = 1, Damage = 90, AttackSpeed = 1, Projectile = { Range = 120 } } },
+    Armors = { Rags = { Health = 30, Defense = 0, Weight = 4, LevelRequirement = 1 }, Plate = { Health = 70, Defense = 0, Weight = 12, LevelRequirement = 4 }, Crown = { Health = 500, Weight = 1, LevelRequirement = 50 }, Mail = { Health = 150, Weight = 9, LevelRequirement = 5 } },
+    Accessories = { Shield = { Defense = 0.06, Slot = "Back", Weight = 4 }, Cape = { Defense = 0.1, Slot = "Back", Weight = 2 }, Hat = { Defense = 0.02, Slot = "Head", Weight = 1 }, Halo = { Defense = 0.9, Slot = "Head", Cosmetic = true } },
+}
+for folder, list in pairs(GEAR) do
+    for id, def in pairs(list) do def.DisplayName = id:gsub("(%l)(%u)", "%1 %2") end
+    module("Data", folder, { GetByName = function(id) return list[id] end })
+end
+module("Data", "Quality", { GetDamageMultiplier = function(q) return type(q) == "number" and 1 + (q - 50) / 50 * 0.3 or 1 end })
+module("Data", "Upgrades", { MaxLevel = 20, Crystals = { Common = "CommonCrystal" }, Fee = function() return 25 end, Chance = function(n) return 0.95 - n * 0.042 end, Multiplier = function(n) return 1 + (n or 0) * 0.05 end })
+module("Data", "Balance", { CritMultiplier = 2, MaxHealth = function(n) return 95 + n * 5 end })
+module("Data", "Builds", { MediumFrom = 15 })
+module("Data", "SkillTrees", { TreeFor = function(def) return def.Class end, Decode = function() return {} end, WithGiven = function(_, nodes) return nodes end, Bonuses = function(tree) return { Damage = tree == "Spear" and 0.1 or 0 } end })
+module("Data", "Rarities", { FindItem = function(id) return "Things", "Common", { DisplayName = id:gsub("(%l)(%u)", "%1 %2") } end })
+module("Data", "Onboarding", { Places = { Blacksmith = Vector3.new(0, 3, -300) } })
+local RECIPES = {
+    ForgeSpear = { Category = "Weapons", Marks = 100, Materials = { { "Iron", 6 }, { "Wood", 2 } } },
+    KingSpear = { Category = "Weapons", Marks = 1, Materials = {} }, -- not for your level
+    Mail = { Category = "Armors", Marks = 60, Materials = { { "Iron", 5 }, { "BoarHide", 4 } } },
+    Rags = { Category = "Armors", Marks = 1, Materials = {} },
+}
+module("Data", "Recipes", { Order = { "ForgeSpear", "KingSpear", "Mail", "Rags" }, List = RECIPES, Locked = function() return false end, CurrentFloor = function() return 1 end,
+    Level = function(id) return (GEAR.Weapons[id] or GEAR.Armors[id]).LevelRequirement end })
 local races = { Human = {}, PeakHuman = { Damage = 0.05 }, Monarch = { Damage = 0.3, Perks = { "+30% damage" } }, Beastkin = {} }
 local function definitions(list, rarity) for id, def in pairs(list) do def.Name, def.Rarity = def.Name or id, def.Rarity or rarity end return list end
 module("Data", "Races", { Definitions = definitions(races, "Common"), Chance = function(id) return ({ Human = 0.9, PeakHuman = 0.05, Beastkin = 0.04, Monarch = 0.01 })[id] end,
@@ -176,7 +211,58 @@ local request = { Request = function(_, ask)
     function promise:catch() return promise end
     return promise
 end }
-module("Packages", "NetRay", { Client = client, RegisterRequestEvent = function(_, name) return name == "Quests" and request or nil end })
+-- The bag and the blacksmith
+GAME.gear, GAME.gearCount, GAME.luck = {}, 0, true
+local function own(folder, id, quality)
+    GAME.gearCount += 1
+    local item = make("Folder", ("uid%03d"):format(GAME.gearCount), data.Inventory[folder])
+    value("StringValue", "ItemId", item, id)
+    value("NumberValue", "UpgradeLevel", item, 0)
+    if quality then value("NumberValue", "Quality", item, quality) end
+    return item.Name
+end
+GAME.own = own
+local function wearOrForge(name, ask)
+    local wears, bag, root = data.Equipment, data.Inventory, me()
+    local function item(folder) return bag[folder]:FindFirstChild(ask.Id) end
+    local function fits(it, folder) return it and (GEAR[folder][it.ItemId.Value].LevelRequirement or 1) <= data.Progression.Level.Value end
+    if GAME.refuseGear then return { ok = false, message = "Not in a fight" } end
+    if name == "Inventory" then
+        if ask.Action == "Equip" and fits(item("Weapons"), "Weapons") then wears.WeaponId.Value, wears.Weapon.Value = ask.Id, item("Weapons").ItemId.Value return { ok = true } end
+        if ask.Action == "EquipArmor" and fits(item("Armors"), "Armors") then wears.Armor.Value = ask.Id return { ok = true } end
+        for _, slot in ipairs({ wears.Accessories.Slot1, wears.Accessories.Slot2 }) do
+            if ask.Action == "EquipAccessory" and slot.Value == "" and item("Accessories") then slot.Value = ask.Id return { ok = true } end
+            if ask.Action == "UnequipAccessory" and slot.Value == ask.Id then slot.Value = "" return { ok = true } end
+        end
+        return { ok = false, message = "Can't do that" }
+    end
+    local marks = data.Currencies.Marks
+    local function spend(name, n) local v = bag.Materials:FindFirstChild(name) if not v or v.Value < n then return false end v.Value -= n return true end
+    if (root.CFrame.Position - Vector3.new(0, 3, -300)).Magnitude > 18 then return { ok = false, message = "Come to the forge" } end
+    if ask.Action == "Craft" then
+        for _, need in ipairs(RECIPES[ask.Id].Materials) do if not spend(need[1], need[2]) then return { ok = false, message = "Missing materials" } end end
+        marks.Value -= RECIPES[ask.Id].Marks
+        own(RECIPES[ask.Id].Category, ask.Id, RECIPES[ask.Id].Category == "Weapons" and 62 or nil)
+        return { ok = true, Quality = 62 }
+    elseif ask.Action == "Upgrade" and item("Weapons") and spend("CommonCrystal", 1) then
+        marks.Value -= 25
+        if not GAME.luck then return { ok = true, Success = false } end
+        item("Weapons").UpgradeLevel.Value += 1
+        return { ok = true, Success = true, Level = item("Weapons").UpgradeLevel.Value }
+    end
+    return { ok = false, message = "That didn't work" }
+end
+local function gearRequest(name)
+    return { Request = function(_, ask)
+        table.insert(GAME.gear, ask)
+        local promise = {}
+        function promise:andThen(fn) task.delay(0.2, function() fn(wearOrForge(name, ask)) end) return promise end
+        function promise:catch() return promise end
+        return promise
+    end }
+end
+local gearRequests = { Inventory = gearRequest("Inventory"), Forge = gearRequest("Forge") }
+module("Packages", "NetRay", { Client = client, RegisterRequestEvent = function(_, name) return name == "Quests" and request or gearRequests[name] end })
 
 -- The map --------------------------------------------------------------------------------------------
 local bodies = make("Folder", "Alive", workspace)
@@ -851,6 +937,17 @@ function GAME_TEST(UI, check)
     run(12)
     check("bosses: not the same one twice in 10 minutes, and back out", GAME.through == 2 and pos().X < 4000, GAME.through)
     off()
+    UI:setFlag("bosses", false)
+    local behind = GAME.spawnMob("Wolf", 2330, 853) -- the portal stands right in between
+    GAME.immortal = true
+    put(2258, 853)
+    UI:setFlag("autoFarm", true)
+    run(12)
+    check("portal: walks around it to a monster on the other side", GAME.through == 2 and away(2330, 853) < 15, away(2330, 853))
+    GAME.immortal = nil
+    behind:Destroy()
+    off()
+    UI:setFlag("bosses", true)
     elderSpawn:SetAttribute("Alive", true)
     golemSpawn:SetAttribute("Alive", false)
     step(601) -- ten minutes in one go
@@ -875,6 +972,123 @@ function GAME_TEST(UI, check)
     spawns:Destroy()
     portals:Destroy()
     if golem.Parent then golem:Destroy() end
+    end
+
+    if PART == 6 then -- gear
+    local wears, slots, stuff = data.Equipment, data.Equipment.Accessories, data.Inventory.Materials
+    local function asked(action) local n = 0 for _, ask in ipairs(GAME.gear) do if ask.Action == action then n += 1 end end return n end
+    local first = GAME.own("Weapons", "IronSpear", 50)
+    wears.WeaponId.Value = first
+    run(3)
+    check("gear: off, so it changes nothing", #GAME.gear == 0 and wears.Armor.Value == "")
+    UI:setFlag("autoEquip", true)
+    run(4)
+    check("gear: the only weapon stays", #GAME.gear == 0, #GAME.gear)
+    local good = GAME.own("Weapons", "LongSpear", 60)
+    GAME.own("Weapons", "LongSpear", 40)
+    GAME.own("Weapons", "GreatSpear", 90)
+    GAME.own("Weapons", "Knife", 60)
+    GAME.own("Weapons", "LongBow", 90)
+    local rags = GAME.own("Armors", "Rags")
+    run(8)
+    check("gear: the best weapon for your level, of your own kind", wears.WeaponId.Value == good, wears.Weapon.Value)
+    check("gear: armour", wears.Armor.Value == rags)
+    check("gear: asks once for each", #GAME.gear == 2, #GAME.gear)
+    check("gear: says what comes later", shown("From level 7: Great Spear"))
+    local plate = GAME.own("Armors", "Plate")
+    GAME.own("Armors", "Crown")
+    local shield, hat = GAME.own("Accessories", "Shield"), GAME.own("Accessories", "Hat")
+    GAME.own("Accessories", "Halo")
+    run(10)
+    check("gear: better armour, not above your level", wears.Armor.Value == plate)
+    local both = { [slots.Slot1.Value] = true, [slots.Slot2.Value] = true }
+    check("gear: accessories in both slots", both[shield] and both[hat])
+    local cape = GAME.own("Accessories", "Cape")
+    run(8)
+    both = { [slots.Slot1.Value] = true, [slots.Slot2.Value] = true }
+    check("gear: a better one for the same place", both[cape] and both[hat] and asked("UnequipAccessory") == 1)
+    UI:setFlag("stayLight", true)
+    run(8)
+    check("gear: stays light", wears.Armor.Value == rags, wears.Armor.Value)
+    UI:setFlag("stayLight", false)
+    run(6)
+    check("gear: heavy armour again", wears.Armor.Value == plate)
+    local katana = GAME.own("Weapons", "Katana", 60)
+    LP.Character:SetAttribute("StandOut", true)
+    run(5)
+    check("gear: not while a stand is out", wears.WeaponId.Value == good)
+    LP.Character:SetAttribute("StandOut", nil)
+    GAME.refuseGear, GAME.gear = true, {}
+    run(10)
+    check("gear: a refusal is not repeated all the time", #GAME.gear == 1 and shown("Not in a fight"), #GAME.gear)
+    GAME.refuseGear = nil
+    step(121)
+    run(4)
+    check("gear: another kind when it is much stronger", wears.WeaponId.Value == katana, wears.Weapon.Value)
+    UI:setFlag("autoEquip", false)
+    data.Progression.Level.Value = 7
+    GAME.gear = {}
+    run(5)
+    check("gear: off again", #GAME.gear == 0, #GAME.gear)
+    data.Progression.Level.Value = 5
+
+    -- the forge
+    for _, folder in ipairs({ "Weapons", "Armors", "Accessories" }) do data.Inventory[folder]:ClearAllChildren() end
+    first = GAME.own("Weapons", "LongSpear", 60)
+    wears.WeaponId.Value, wears.Armor.Value = first, GAME.own("Armors", "Plate")
+    value("NumberValue", "Iron", stuff, 11)
+    value("NumberValue", "Wood", stuff, 1)
+    value("NumberValue", "BoarHide", stuff, 4)
+    value("NumberValue", "CommonCrystal", stuff, 0)
+    data.Currencies.Marks.Value = 1000
+    run(4)
+    check("forge: says what is next and what is missing", shown("Next: Forging Mail") and shown("Worth saving for: Forge Spear. Still needs 1 Wood"))
+    check("forge: off, so nothing happens", #GAME.gear == 0)
+    local soon = GAME.own("Armors", "Crown")
+    GEAR.Armors.Crown.LevelRequirement = 7
+    run(4)
+    check("forge: makes nothing that you replace soon", not shown("Forging Mail"))
+    data.Inventory.Armors[soon]:Destroy()
+    put(0, 0)
+    UI:setFlag("autoForge", true)
+    run(6)
+    check("forge: doesn't walk by itself", #GAME.gear == 0 and away(0, 0) < 1)
+    UI:setFlag("autoFarm", true)
+    run(28)
+    check("forge: walks there and makes it", asked("Craft") == 1 and GAME.gear[1].Id == "Mail" and data.Currencies.Marks.Value == 940, #GAME.gear)
+    run(24)
+    check("forge: then farms on", kills("Boar") >= 1 and #GAME.gear == 1, kills("Boar"))
+    stuff.CommonCrystal.Value = 1
+    run(15)
+    check("forge: no long walk for one upgrade", #GAME.gear == 1, #GAME.gear)
+    off()
+    put(0, -290)
+    run(6)
+    check("forge: does it when you stand there yourself", asked("Upgrade") == 1 and data.Inventory.Weapons[first].UpgradeLevel.Value == 1, #GAME.gear)
+    stuff.CommonCrystal.Value = 9
+    GAME.luck = false
+    run(7)
+    check("forge: a failed upgrade is tried again", shown("the upgrade did not hold") and asked("Upgrade") >= 3, asked("Upgrade"))
+    GAME.luck = true
+    run(25)
+    check("forge: stops at the level you set", data.Inventory.Weapons[first].UpgradeLevel.Value == 5, data.Inventory.Weapons[first].UpgradeLevel.Value)
+    UI:setFlag("upgradeTo", 10)
+    stuff.CommonCrystal.Value = 9
+    data.Currencies.Marks.Value = 560
+    run(12)
+    check("forge: keeps your Marks", data.Currencies.Marks.Value == 510, data.Currencies.Marks.Value)
+    data.Currencies.Marks.Value = 5000
+    LP:SetAttribute("CombatUntil", serverNow() + 1000)
+    before = #GAME.gear
+    run(6)
+    check("forge: not in a fight", #GAME.gear == before)
+    LP:SetAttribute("CombatUntil", nil)
+    GAME.refuseGear = true
+    run(20)
+    check("forge: stops asking when it is refused", #GAME.gear <= before + 2 and shown("The forge said: Not in a fight"), #GAME.gear - before)
+    GAME.refuseGear = nil
+    UI:setFlag("autoForge", false)
+    for _, ask in ipairs(GAME.gear) do if ask.Action ~= "Craft" and ask.Action ~= "Upgrade" then check("forge: never sells or takes apart", false, ask.Action) end end
     end
 
     local allowed = true
