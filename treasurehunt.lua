@@ -32,7 +32,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Treasure Hunt",
     subtitle     = "Digs, sells and rebirths for you",
-    version      = "v1.17",
+    version      = "v1.18",
     glyph        = "T",
     theme        = "obsidian",
     configFolder = "TreasureHuntSimulator",
@@ -624,6 +624,7 @@ end
 
 -- A rebirth takes all your coins, so crates for coins are bought right before one: that is when you have the most
 function zone.spendFirst() -- true when it bought something, so the rebirth has to wait for new coins
+    if zone.order then return zone.orderStep() end
     local buy = zone.buyFirst
     zone.buyFirst = nil
     return buy ~= nil and buy() == true
@@ -1584,7 +1585,7 @@ local crateInfo = crates:addStatGrid({
 -- Many crates at once, to open later or while Auto Rebirth runs: a rebirth leaves them alone
 do
     local stock = tabCrates:addGroup("Stock Up", true)
-    local amount, busyBuying = 1000, false
+    local busyBuying, amountBox = false, nil
     local function canPay(crate, parts_) -- how many you can buy without going under what you keep, when the money is for so many crates
         local pays = crate.rubies and (me.rubies - keep) / crate.rubies or (me.coins - keepCoins) / crate.coins
         return math.max(0, math.floor(pays / (parts_ or 1)))
@@ -1594,11 +1595,11 @@ do
         for i, crate in ipairs(list) do
             local parts_ = 0
             for _, other in ipairs(list) do if (other.rubies ~= nil) == (crate.rubies ~= nil) then parts_ += 1 end end
-            out[i] = math.min(amount_, canPay(crate, parts_))
+            out[i] = math.min(type(amount_) == "table" and amount_[crate] or amount_, canPay(crate, parts_))
         end
         return out
     end
-    local function buyMany(list, amount_, quiet_) -- true when you got some
+    local function buyMany(list, amount_, quiet_) -- true when you got some. amount_: for all of them, or a table with a number for each
         local since = os.clock()
         while busyBuying do
             if os.clock() - since > 20 or not UI:isAlive() then return false end
@@ -1606,22 +1607,23 @@ do
         end
         busyBuying = true
         poll()
-        local names, total = {}, 0
+        local names, total, each = {}, 0, {}
         for i, count in ipairs(plan(list, amount_)) do
             local crate, got = list[i], 0
             while got < count and UI:isAlive() do
                 local before = tonumber(me.raw[crate[2]]) or 0
-                local now = math.min(1000, count - got, canPay(crate))
+                local now = math.min(5000, count - got, canPay(crate))
                 if now < 1 then break end
-                for at = 0, now - 1, 100 do -- the game allows 100 in one go, but takes ten of those at the same time
+                for at = 0, now - 1, 100 do -- the game allows 100 in one go, but takes fifty of those at the same time
                     Events.BuyCrate:FireServer(crate.obj, LocalPlayer.Name, math.min(100, now - at))
                 end
-                -- half is enough: some may be opened in the meantime
-                if not waitFor(4, function() return (tonumber(me.raw[crate[2]]) or 0) >= before + now / 2 end) then break end
+                -- a few less is fine: some may be opened in the meantime
+                if not waitFor(4, function() return (tonumber(me.raw[crate[2]]) or 0) >= before + math.max(now / 2, now - 200) end) then break end
                 got += now
             end
             if got > 0 then
                 total += got
+                each[crate] = got
                 table.insert(names, got .. "x " .. crate.title)
             end
         end
@@ -1633,15 +1635,86 @@ do
         elseif not quiet_ then
             UI:notify("Nothing bought", "The game did not give you any crates. Check what you can pay and try again.", "warning")
         end
-        return total > 0
+        return total > 0, each
     end
     function zone.stockUp(list, amount_, quiet_, wanted) -- waits for the moment before a rebirth
         zone.buyFirst = zone.buyFirst or function() return (not wanted or wanted()) and buyMany(list, amount_, quiet_) end
     end
     zone.shares = plan
-    stock:addNumberBox("How Many to Buy", "Of each crate you picked, in hundreds. Fewer when you can't pay for all.", 100, 10000, amount, function(v) amount = math.floor(v) end, { step = 100, flag = "stockCount" })
-    stock:addButton("Buy Now", "The crates picked above. Asks first only when it costs rubies.", "Buy", function()
-        local list = zone.picked()
+    -- More than one round of digging can pay for: every round goes into crates until you have them all
+    local orderInfo
+    local function dots(n) -- 100000 is easier to read as 100,000
+        local text = tostring(math.floor(n)):reverse():gsub("(%d%d%d)", "%1,"):reverse()
+        return (text:gsub("^,", ""))
+    end
+    local function leftOf(o)
+        local left, list = 0, {}
+        for _, crate in ipairs(o.list) do
+            if o.left[crate] > 0 then
+                left += o.left[crate]
+                table.insert(list, crate)
+            end
+        end
+        return left, list
+    end
+    local function orderEnds(title, text, kind)
+        zone.order = nil
+        if UI:isAlive() then UI:notify(title, text, kind, 10) end
+    end
+    function zone.orderStep()
+        local o = zone.order
+        local _, list = leftOf(o)
+        local some, each = buyMany(list, o.left, true)
+        if zone.order ~= o then return some end
+        for crate, got in pairs(each or {}) do o.left[crate] = math.max(0, o.left[crate] - got) end
+        o.fails = some and 0 or o.fails + 1
+        if leftOf(o) == 0 then
+            orderEnds("Order complete", dots(o.total) .. " crates bought.", "success")
+        elseif o.fails >= 3 then
+            orderEnds("Order stopped", "The game gave no crates three times in a row. Check Keep Coins.", "warning")
+        end
+        return some
+    end
+    local function order(list, amount_)
+        local o = { list = list, left = {}, total = amount_ * #list, fails = 0, began = os.clock() }
+        for _, crate in ipairs(list) do o.left[crate] = amount_ end
+        zone.order, zone.buyFirst = o, nil
+    end
+    UI:loop(1, function()
+        local o = zone.order
+        if not orderInfo then return end -- still opening
+        if not o or not me then
+            orderInfo.Text = "Your crates stay when you rebirth. To open them meanwhile, turn on Open the Ones I Have."
+            return
+        end
+        local left, list = leftOf(o)
+        local done, text = o.total - left, nil
+        if not on.dig then
+            text = "Paused: turn on Auto Dig to earn the coins."
+        elseif done > 0 then
+            text = ("About %d min left."):format(math.ceil(left / (done / (os.clock() - o.began)) / 60))
+        else
+            text = "Starts when this round of digging pays out."
+        end
+        orderInfo.Text = ("Order: %s of %s crates. %s"):format(dots(done), dots(o.total), text)
+        if on.dig and not rebirthing() and not busyBuying then -- no rebirths, so it can buy whenever there is enough
+            for i, count in ipairs(plan(list, o.left)) do
+                if count >= math.min(1000, o.left[list[i]]) then zone.orderStep() break end
+            end
+        end
+    end)
+    local MOST = 1000000
+    local function howMany() -- 100000, 100.000, 100,000 and 100k are all the same
+        local text = amountBox.get():lower():gsub("[%s%.,]", "")
+        local number, unit = text:match("^(%d+)([km]?)$")
+        local n = tonumber(number)
+        return n and n > 0 and math.min(MOST, n * (unit == "k" and 1000 or unit == "m" and 1000000 or 1)) or nil
+    end
+    amountBox = stock:addInput("How Many to Buy", "Of each crate you picked. For example 5000 or 100.000, at most a million.", "1000", "1000", function() end, "stockAmount")
+    local function buyNow_()
+        local list, amount = zone.picked(), howMany()
+        if not amount then return UI:notify("How many?", "Type a number in How Many to Buy, like 5000.", "warning") end
+        if zone.order then return UI:notify("Still busy with your order", "Press Stop first if you want something else.", "info") end
         if not (ready and me and #list > 0) then return UI:notify("Can't buy yet", "Your numbers have not loaded. Try again in a moment.", "warning") end
         if busyBuying then return UI:notify("Still buying", "Wait until the last ones are in.", "info") end
         local forCoins, forRubies = {}, {}
@@ -1660,15 +1733,23 @@ do
             end
         end
         if #forCoins == 0 then return end
-        if rebirthing() and on.dig then
-            zone.buyFirst = nil
-            zone.stockUp(forCoins, amount)
-            return UI:notify("Buying before your next rebirth", "That is when you have the most coins. This one rebirth takes a bit longer.", "info", 6)
+        if on.dig then
+            order(forCoins, amount)
+            return UI:notify("Order placed", rebirthing() and "It buys right before a rebirth, when you have the most coins. A big order takes a few rounds, and you rebirth again after it."
+                or "It buys as your coins come in.", "info", 8)
         end
         if most(forCoins) < 1 then return UI:notify("Not enough coins", "Keep Coins counts too.", "warning") end
         buyMany(forCoins, amount)
-    end)
-    stock:addBanner("Your crates stay when you rebirth. To open them meanwhile, turn on Open the Ones I Have.", "info")
+    end
+    stock:addButtonRow("Buy Now", "The crates picked above. Asks first only when it costs rubies. With Auto Dig on, it keeps buying until you have them all.", {
+        { text = "Buy", style = "accent", callback = buyNow_ },
+        { text = "Stop", callback = function()
+            if not zone.order then return UI:notify("No order", "There is nothing to stop.", "info") end
+            local left = leftOf(zone.order)
+            orderEnds("Order stopped", dots(zone.order.total - left) .. " crates were bought. You keep those.", "info")
+        end },
+    })
+    orderInfo = stock:addBanner("Your crates stay when you rebirth. To open them meanwhile, turn on Open the Ones I Have.", "info")
 end
 local opened, lastPrize, openTimes, rareDrops = 0, nil, {}, {}
 local checkRare
