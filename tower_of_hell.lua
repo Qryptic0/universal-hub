@@ -9,10 +9,7 @@
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local shared = env._UniversalHub -- set by hub.lua, which keeps a copy of every download for when GitHub is down
 local function download(url) return shared and shared.get(url) or game:HttpGet(url, true) end
-local CoolGUI = loadstring(download("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.13/library.lua"))()
-local DEFAULT_HUB = "https://raw.githubusercontent.com/Qryptic0/yoki/main/universal.lua"
-local HUB_URL = "https://raw.githubusercontent.com/Qryptic0/yoki/main/hub.lua"
-local HOP_URL = "https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.13/addons/serverhop.lua"
+local CoolGUI = loadstring(download("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.14/library.lua"))()
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -25,12 +22,13 @@ local Gear = ReplicatedStorage:WaitForChild("Assets", 15) and ReplicatedStorage.
 local UI = CoolGUI.new({
     title        = "Tower of Hell",
     subtitle     = "Goal, gear and movement",
-    version      = "v1.0",
+    version      = "v1.1",
     glyph        = "T",
     theme        = "obsidian",
     configFolder = "TowerOfHell",
     toggleKey    = Enum.KeyCode.RightShift,
 })
+local kit = loadstring(download("https://raw.githubusercontent.com/Qryptic0/yoki/main/kit.lua"))()(UI)
 local catMain, catWorld, catMisc = UI:addCategory("Main"), UI:addCategory("World"), UI:addCategory("Misc")
 local tabGoal = UI:addTab("Goal", catMain, { icon = "flag" })
 local tabGear = UI:addTab("Gear", catMain, { icon = "bag" })
@@ -392,11 +390,10 @@ local function normalSpeed()
     local char, hum = parts()
     if hum and not holdsSpeedCoil(char) then hum.WalkSpeed = gameValue("globalSpeed", 16) end
 end
-walk:addToggle("Walk Speed", "Keeps your speed at the number below. Waits while you hold a Speed or Fusion Coil.", false, function(on)
+UI:foldUnder(walk:addToggle("Walk Speed", "Keeps your speed at the number you pick. Waits while you hold a Speed or Fusion Coil.", false, function(on)
     speedOn = on
     if not on then normalSpeed() end
-end, "speedOn")
-walk:addSlider("Speed", "Normal is 16.", 16, 100, speed, function(v) speed = v end, { flag = "speed", typeMax = 300 })
+end, "speedOn"), walk:addSlider("Speed", "Normal is 16.", 16, 100, speed, function(v) speed = v end, { flag = "speed", typeMax = 300 }))
 local extra = { value = nil, added = 0 } -- the game's own counter for jumps in the air, and what this hub added to it
 local function setJumps()
     local char = LocalPlayer.Character
@@ -409,14 +406,13 @@ local function setJumps()
         extra.added = want
     end
 end
-walk:addToggle("Jump in the Air", "Extra jumps before you land. Works together with the coils.", false, function(on)
+UI:foldUnder(walk:addToggle("Jump in the Air", "Extra jumps before you land. Works together with the coils.", false, function(on)
     jumpsOn = on
     setJumps()
-end, "jumpsOn")
-walk:addSlider("Extra Jumps", "How many before you have to land.", 1, 20, jumps, function(v)
+end, "jumpsOn"), walk:addSlider("Extra Jumps", "How many before you have to land.", 1, 20, jumps, function(v)
     jumps = v
     setJumps()
-end, { flag = "jumps", typeMax = 9999 })
+end, { flag = "jumps", typeMax = 9999 }))
 UI:loop(0.2, setJumps)
 UI:track(RunService.Heartbeat:Connect(function()
     if not speedOn then return end
@@ -463,11 +459,10 @@ local function flyDirection(facing, hum)
     local dir = look * ahead + right * side + Vector3.yAxis * up
     return dir.Magnitude > 1 and dir.Unit or dir
 end
-air:addToggle("Fly", "WASD to steer, Space or E up, Ctrl or Q down.", false, function(on)
+UI:foldUnder(air:addToggle("Fly", "WASD to steer, Space or E up, Ctrl or Q down.", false, function(on)
     flyOn = on
     if not on then stopFlying() end
-end, "fly")
-air:addSlider("Fly Speed", "Studs per second. Walking is 16.", 10, 150, flySpeed, function(v) flySpeed = v end, { flag = "flySpeed", typeMax = 400 })
+end, "fly"), air:addSlider("Fly Speed", "Studs per second. Walking is 16.", 10, 150, flySpeed, function(v) flySpeed = v end, { flag = "flySpeed", typeMax = 400 }))
 UI:track(RunService.RenderStepped:Connect(function()
     if not flyOn or gliding then return stopFlying() end
     local _, hum, root = parts()
@@ -503,41 +498,7 @@ end)
 tabMove:addGroup("Good to Know", true):addLabel("Right-click any switch to give it a key. The server sees where you are, so flying and big jumps upward can get you kicked or banned.")
 
 -- === TOOLS ===
-local tools = tabTools:addGroup("Tools", true)
-local antiAfk, reload = true, false
-tools:addToggle("Anti-AFK", "Roblox won't kick you for standing still.", true, function(on) antiAfk = on end, "antiAfk")
-UI:track(LocalPlayer.Idled:Connect(function()
-    if not antiAfk then return end
-    local vu = game:GetService("VirtualUser")
-    vu:CaptureController()
-    vu:ClickButton2(Vector2.new())
-end))
-tools:addToggle("Start Again After a Hop", "Turn on if this hub is not in your executor's AutoExec folder.", false, function(v) reload = v end, "reload")
-local function travel(how, opts)
-    local ok, src = pcall(download, HOP_URL)
-    local fn = ok and loadstring(src)
-    if not fn then return UI:notify("Could not hop", "The hop helper did not download. Try again.", "danger") end
-    opts.autoExecUrl = reload and HUB_URL or nil
-    UI:notify("Leaving", how == "rejoin" and "Joining this server again..." or "Looking for a server...", "info")
-    local went, why = fn()[how](opts)
-    if not went then UI:notify("Could not hop", tostring(why), "danger") end
-end
-tools:addButtonRow("Join Another Server", "Quiet has the fewest players.", {
-    { text = "Quiet", style = "accent", callback = function() travel("hop", { sort = "smallest" }) end },
-    { text = "Random", callback = function() travel("hop", { sort = "random" }) end },
-})
-tools:addButton("Join This Server Again", "Fixes most stuck games.", "Rejoin", function() travel("rejoin", {}) end)
-tools:addButton("Default Hub", "Opens next to this one: player names through walls, auto-rejoin, staff alerts, FPS limit.", "Open", function()
-    if shared then
-        local opened, why = shared.openDefault()
-        if not opened then UI:notify("Could not open", "The default hub " .. why, "danger") end
-        return
-    end
-    local ok, src = pcall(function() return game:HttpGet(DEFAULT_HUB, true) end)
-    local fn = ok and loadstring(src, "=Yoki")
-    if not fn then return UI:notify("Could not open", "The default hub did not download. Try again.", "danger") end
-    fn()
-end)
+kit.tools(tabTools:addGroup("Tools", true))
 UI:onUnload(function()
     if freezeOn then setFreeze(false) end
     freezeOn, safeOn = false, false
