@@ -25,13 +25,17 @@
 --     trees with a Strong Axe gives about 45 saplings a minute. They come up in the morning when they were
 --     planted 3 minutes before, also 1 stud apart.
 --   Far things load when the game is asked to (RequestStreamAroundAsync): campfire level 6 after 23 seconds of a fresh match.
---   All chests of a fresh match (33 to 50) open within 15 seconds, and a bigger campfire does not add any. 819 of them held no Diamond.
+--   All chests of a fresh match (33 to 50) open within 15 seconds: 1967 of them in 51 matches held no Diamond. With campfire level 6
+--     and the whole map loaded there are up to 65. The buildings only load near you, unless the game is asked for each part of the map.
 --   A Diamond lay in a Jungle chest and could be taken from 512 studs away. Day 50 gave 2 more and day 99 gave 3.
 --   Six cultists attacked the wall: the only ones inside came through the one hole that was still there. Saplings are also taken on paths.
 --   20 farm plots on one spot: 17 of them were ripe on one morning, and about 100 carrots lay there.
 --   A lightning rod caught a strike right where the player stood.
 --   A storm: CreateLightning names the spot and the seconds until it hits (5.5). It hurts within 18 studs of the spot on the ground.
--- Not tried live: cooking, Hunt, and Dodge Lightning during a real strike.
+--   Stronghold: 11 waves of cultists on 3 floors took 41 seconds from 22 studs above them, without a scratch, and gave 5 Diamonds.
+--     It starts when you walk through the first room, never before OpenTime. Level goes up when it is won, OpenTime only later.
+--   Ammo is taken with RequestConsumeItem, close by: 46 packs in 7 seconds. Two guns or swords can be carried, so the weaker is dropped.
+-- Not tried live: cooking, Hunt, Dodge Lightning during a real strike, a second raid, and starting new matches by itself.
 -- Left alone on purpose: ForyxeAdmin_V3 and every other admin or test remote, revives and everything that costs Robux or Diamonds.
 
 local env = (type(getgenv) == "function" and getgenv()) or _G
@@ -49,7 +53,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Survive 99 Nights",
     subtitle     = "Yoki",
-    version      = "v1.7",
+    version      = "v1.8",
     glyph        = "9",
     theme        = "obsidian",
     configFolder = "Survive99Nights",
@@ -61,6 +65,7 @@ local tabRoute = UI:addTab("Day 100", catMain, { icon = "trophy" })
 local tabFight = UI:addTab("Fight", catMain, { icon = "sword" })
 local tabCamp = UI:addTab("Camp", catMain, { icon = "home" })
 local tabFort = UI:addTab("Fortress", catMain, { icon = "shield" })
+local tabDiamonds = UI:addTab("Diamonds", catMain, { icon = "star" })
 local tabSee = UI:addTab("Find Things", catWorld, { icon = "eye" })
 local tabMove = UI:addTab("Movement", catWorld, { icon = "map" })
 local tabTools = UI:addTab("Tools", catMisc, { icon = "sliders" })
@@ -302,11 +307,13 @@ UI:loop(30, function()
     end
 end)
 
-local JOBS = { "autoKill", "autoKids", "autoChop", "autoPlant", "autoFire", "autoCraft", "autoEat", "autoChests" }
-local function on(flag) return UI:isAlive() and (kit.on[flag] or kit.on.route and table.find(JOBS, flag) ~= nil) == true end
+local JOBS = { "autoKill", "autoKids", "autoChop", "autoPlant", "autoFire", "autoCraft", "autoEat", "autoChests", "loot" }
+local function on(flag)
+    return UI:isAlive() and (kit.on[flag] or (kit.on.route or kit.on.diamondRun) and table.find(JOBS, flag) ~= nil or kit.on.diamondRun and (flag == "raid" or flag == "route")) == true
+end
 local function working()
     for _, flag in ipairs(JOBS) do if flag ~= "autoKill" and on(flag) then return true end end
-    return on("hunt") or on("fortress") or on("farm") or on("torches") or on("trapGate") or on("rods")
+    return on("hunt") or on("fortress") or on("farm") or on("torches") or on("trapGate") or on("rods") or on("raid")
 end
 
 -- === MOVING === only the planner moves you. It lets you float, so nothing can bite you and you can't fall
@@ -1094,18 +1101,27 @@ function J.kids()
 end
 
 local BETTER = { ["Item Bag"] = "Capacity", GenericAxe = "WeaponResourceDamage", GenericSword = "WeaponDamage" }
+local ONE = { Firearm = "ProjectileDamage", Flashlight = "MaxBattery" } -- only with Pick Up Useful Stuff
+local function best(item, name, value) -- of its kind, of what lies around
+    for _, other in ipairs(G.list("Items")) do
+        if other ~= item and other:GetAttribute(name) == item:GetAttribute(name) and other:GetAttribute("Interaction") == item:GetAttribute("Interaction")
+            and (other:GetAttribute(value) or 0) > (item:GetAttribute(value) or 0) and G.mine(other) and not skipped(other) and W.solid(other) then return false end
+    end
+    return true
+end
 function J.gear() -- better things than yours. The game throws the old one away, so only when it really is better
     for _, item in ipairs(G.list("Items")) do
-        if not skipped(item) and G.mine(item) then
+        if not skipped(item) and G.mine(item) and W.solid(item) then
             local tool, slot = item:GetAttribute("ToolName"), item:GetAttribute("ArmourSlot")
             local call, mine
-            if item:GetAttribute("Interaction") == "Tool" and BETTER[tool] then
+            local value = BETTER[tool] or on("loot") and ONE[tool]
+            if item:GetAttribute("Interaction") == "Tool" and value then
                 call, mine = "RequestHotbarItem", 0
                 for _, own in ipairs(G.tools()) do
-                    if own:GetAttribute("ToolName") == tool then mine = math.max(mine, own:GetAttribute(BETTER[tool]) or 0) end
+                    if own:GetAttribute("ToolName") == tool then mine = math.max(mine, own:GetAttribute(value) or 0) end
                 end
                 local _, inside = G.sack()
-                if (item:GetAttribute(BETTER[tool]) or 0) <= mine or tool == "Item Bag" and #inside > 0 then call = nil end
+                if (item:GetAttribute(value) or 0) <= mine or tool == "Item Bag" and #inside > 0 then call = nil end
             elseif item:GetAttribute("Interaction") == "Armour" and slot then
                 call, mine = "RequestEquipArmour", 0
                 local worn = LocalPlayer:FindFirstChild("Armour")
@@ -1114,7 +1130,7 @@ function J.gear() -- better things than yours. The game throws the old one away,
                 end
                 if (item:GetAttribute("Armour") or 0) <= mine then call = nil end
             end
-            if call then
+            if call and (call == "RequestEquipArmour" and best(item, "ArmourSlot", "Armour") or call == "RequestHotbarItem" and best(item, "ToolName", value)) then
                 say("Taking a " .. item.Name, "It is better than what you have.")
                 W.toMe(item, call)
                 return true
@@ -1122,6 +1138,69 @@ function J.gear() -- better things than yours. The game throws the old one away,
         end
     end
     return false
+end
+local AMMO = { "RifleAmmo", "RevolverAmmo", "ShotgunAmmo", "AmmoType" }
+local HEALS = 3
+local function spare() -- the weaker of two swords or two guns. The game only replaces axes, sacks and flashlights itself
+    for kind, value in pairs({ GenericSword = "WeaponDamage", Firearm = "ProjectileDamage" }) do
+        local best, worst
+        for _, tool in ipairs(G.tools()) do
+            if tool:GetAttribute("ToolName") == kind and (tool:GetAttribute(value) or 0) > 0 and not tool:GetAttribute("NoDropping") and not skipped(tool) then
+                if not best or tool:GetAttribute(value) > best:GetAttribute(value) then best, worst = tool, best or worst else worst = tool end
+            end
+        end
+        if best and worst then return worst end
+    end
+    return nil
+end
+function J.loot() -- ammo goes to your ammo count and takes no slot, so all of it. Of the rest only what is of use
+    if not on("loot") then return false end
+    local n, open = 0, 0
+    for _, item in ipairs(G.list("Items")) do
+        if item:GetAttribute("Interaction") == "Item" and G.mine(item) and not skipped(item) and W.solid(item) then
+            local ammo = false
+            for _, name in ipairs(AMMO) do ammo = ammo or item:GetAttribute(name) ~= nil end
+            if ammo then
+                n += 1
+                open += 1
+                task.spawn(function()
+                    pcall(W.toMe, item, "RequestConsumeItem")
+                    open -= 1
+                end)
+                if n >= 6 then break end
+            end
+        end
+    end
+    if n > 0 then
+        say("Picking up ammo", n == 1 and "One pack, without going there." or n .. " packs, without going there.")
+        local from = os.clock()
+        repeat task.wait(0.1) until open == 0 or os.clock() - from > 4
+        return true
+    end
+    if J.gear() then return true end
+    local extra = spare()
+    if extra then
+        say("Dropping the " .. extra.Name, "You have a better one.")
+        local _, _, root = kit.parts()
+        if root then G.tell("RequestDropItem", extra, root.CFrame * CFrame.new(0, 0, -4)) end
+        giveUp(extra, 600)
+        task.wait(0.5)
+        return true
+    end
+    local heals = 0
+    for _, tool in ipairs(G.tools()) do
+        if tool:GetAttribute("ToolName") == "Consumable" and (tool:GetAttribute("RestoreHealth") or 0) > 0 then heals += 1 end
+    end
+    if heals >= HEALS then return false end
+    local best
+    for _, item in ipairs(G.list("Items")) do
+        local heal = item:GetAttribute("ToolName") == "Consumable" and item:GetAttribute("RestoreHealth") or 0
+        if heal > (best and best:GetAttribute("RestoreHealth") or 0) and G.mine(item) and not skipped(item) and W.solid(item) then best = item end
+    end
+    if not best then return false end
+    say("Taking a " .. best.Name, ("You carry %d of %d healing things."):format(heals, HEALS))
+    W.toMe(best, "RequestHotbarItem")
+    return true
 end
 function J.diamonds() -- they lie loose, and only count once you take them
     for _, item in ipairs(G.list("Items")) do
@@ -1191,7 +1270,7 @@ function J.chop()
     local axe = (on("autoChop") or forWall or forWood) and mayLeave() and not hurt(0.6) and G.axe()
     if not axe then return false end
     if forWall and (axe:GetAttribute("AxeLevel") or axe:GetAttribute("ToolTier") or 1) < 3 then forWall = false end
-    if kit.on.route and not forWall and not forWood then -- no need for more while there is enough lying around
+    if on("route") and not forWall and not forWood then -- no need for more while there is enough lying around
         local wood, lying = P.stillNeeded(), 0
         for _, item in ipairs(G.list("Items")) do if item:HasTag("CanBeGrinded") then lying += 1 end end
         if lying > wood + 20 or wood <= 0 and not W.wantsFuel() then return false end
@@ -1251,11 +1330,144 @@ function J.hunt()
     end
     return false
 end
+-- === STRONGHOLD === not every map has one. It opens 20 minutes after the match starts, and 20 minutes after every raid.
+-- Its Functional folder holds OpenTime (server clock), Level, the waves with their spawn zones, and the loot zones
+local S = { raids = 0, sweeps = 0 }
+function S.look()
+    local h = Tags:GetTagged("Stronghold")[1]
+    local f = h and h:FindFirstChild("Functional")
+    if f then
+        S.at, S.opens, S.level = G.pos(h), f:GetAttribute("OpenTime") or S.opens, f:GetAttribute("Level") or 1
+        S.inside = f
+    end
+    return S.at ~= nil
+end
+function S.left() return S.opens and math.max(0, S.opens - workspace:GetServerTimeNow()) or nil end
+-- === LOADING THE MAP === the game only sends what is close to you. So ask for all of it,
+-- piece by piece: the ground every time the campfire opened more of it, and the caves, which lie far to the side
+local M = { sweptAt = -99, level = 0, again = 0, places = 0 }
+M.spots = {}
+for x = -1500, 1500, 250 do
+    for z = -1500, 1500, 250 do
+        local away = math.sqrt(x * x + z * z)
+        if away > 250 and away < 1650 then table.insert(M.spots, { at = Vector3.new(x, 5, z), away = away }) end
+    end
+end
+table.sort(M.spots, function(a, b) return a.away < b.away end)
+for x = 9500, 10750, 250 do
+    for z = -375, 375, 250 do table.insert(M.spots, { at = Vector3.new(x, -620, z), away = 0 }) end
+end
+function M.wanted() return UI:isAlive() and kit.on.loadMap and (working() or kit.on.autoKill) end
+function M.sweep()
+    M.sweptAt = os.clock()
+    local range = (workspace:GetAttribute("MapRange") or 1400) + 250
+    for i, spot in ipairs(M.spots) do
+        if spot.away <= range then
+            -- no waiting for the answer, sometimes there is none
+            task.spawn(function() pcall(function() LocalPlayer:RequestStreamAroundAsync(spot.at, 3) end) end)
+        end
+        if i % 6 == 0 then
+            task.wait(0.25)
+            if not M.wanted() then return end
+        end
+    end
+    M.places = #G.list("Map.Landmarks")
+    S.sweeps += 1
+end
+UI:loop(1, function()
+    S.look()
+    if not M.wanted() then return end
+    local level = G.level()
+    if level > M.level then -- the new places are built in the seconds after it
+        M.level, M.again = level, 3
+        task.wait(1)
+        M.sweep()
+    elseif M.again > 0 and os.clock() - M.sweptAt > 15 then
+        M.again -= 1
+        M.sweep()
+    elseif os.clock() - M.sweptAt > 150 then
+        M.sweep()
+    end
+end)
+local function raiders(from) -- who is in the building
+    local list = {}
+    for _, npc in ipairs(G.list("Characters")) do
+        local at = G.enemy(npc) and npc.Name:find("Cultist") and G.pos(npc)
+        if at and flat(at - S.at).Magnitude < 130 then table.insert(list, { npc = npc, at = at, away = (at - from).Magnitude }) end
+    end
+    table.sort(list, function(a, b) return a.away < b.away end)
+    return list
+end
+function S.trigger()
+    for _, part in ipairs(S.inside and S.inside:GetDescendants() or {}) do
+        if part.Name == "TriggerZone" and part:IsA("BasePart") then return part end
+    end
+    return nil
+end
+function J.raid()
+    if not on("raid") or not S.look() or S.left() ~= 0 or skipped("raid") or hurt(0.8) or not G.weapon() then return false end
+    say("Raiding the Stronghold", "It is open. Three floors of cultists, then the Diamonds.")
+    local before, opened, level = LocalPlayer:GetAttribute("Diamonds") or 0, S.opens, S.level
+    go(S.at + Vector3.new(0, 90, 0))
+    local from = os.clock()
+    while not S.trigger() and os.clock() - from < 8 do task.wait(0.2) S.look() end -- it loads when you get there
+    local quiet, seen, done = os.clock(), 0, false
+    local killed = {}
+    while UI:isAlive() and on("raid") and os.clock() - from < 360 do
+        local _, _, root = kit.parts()
+        if not root then fighting = false return true end
+        if hurt(0.35) then break end
+        S.look()
+        local list = raiders(root.Position)
+        if #list == 0 and seen > 0 and S.level > level then done = true break end -- it goes up the moment the last gate opens
+        if #list > 0 then
+            quiet = os.clock()
+            for _, e in ipairs(list) do if not killed[e.npc] then killed[e.npc] = true seen += 1 end end
+            say("Raiding the Stronghold", ("%d cultists seen, %d alive."):format(seen, #list))
+            fighting = true
+            float = CFrame.new(list[1].at + Vector3.new(0, 22, 0))
+        else
+            fighting = false
+            local start = S.trigger()
+            if seen == 0 and start then -- walk through the first room, that wakes them
+                go(start.Position + Vector3.new(0, -2, -6))
+                go(start.Position + Vector3.new(0, -2, 0))
+                go(start.Position + Vector3.new(0, -2, 6))
+            end
+            if os.clock() - quiet > 25 then break end
+        end
+        task.wait(0.15)
+    end
+    fighting = false
+    if done or seen > 0 then -- the chest and the Diamonds appear when the last gate opens
+        from = os.clock()
+        while UI:isAlive() and os.clock() - from < 25 and (LocalPlayer:GetAttribute("Diamonds") or 0) < before + 5 do
+            say("Taking the loot", "The Diamonds lie on the top floor.")
+            if not J.diamonds() then
+                go(S.at + Vector3.new(0, 90, 0))
+                for _, chest in ipairs(G.list("Items")) do
+                    local at = chest:GetAttribute("Interaction") == "ItemChest" and G.pos(chest)
+                    if at and flat(at - S.at).Magnitude < 130 then G.tell("RequestOpenItemChest", chest) end
+                end
+                task.wait(1)
+            end
+        end
+    end
+    local got = (LocalPlayer:GetAttribute("Diamonds") or 0) - before
+    if got > 0 then
+        S.raids += 1
+        UI:notify("Stronghold raided", got .. " Diamonds.", "success", 10)
+    end
+    UI:log(("Stronghold: %d cultists, %d Diamonds"):format(seen, got), got > 0 and "success" or "warning")
+    giveUp("raid", done and 150 or seen == 0 and 120 or 40) -- the clock for the next one starts a while after a win
+    goHome()
+    return true
+end
 function J.fire() return on("autoFire") and W.burn() end
 function J.bench() return (on("autoCraft") or on("farm") or on("torches") or on("trapGate") or on("rods")) and W.toBench() end
 J.cook = W.cook
 
-local STEPS = { "heal", "bring", "eat", "craft", "chests", "bench", "fire", "kids", "cook", "build", "wall", "plant", "chop", "hunt" }
+local STEPS = { "heal", "bring", "eat", "raid", "craft", "chests", "loot", "bench", "fire", "kids", "cook", "build", "wall", "plant", "chop", "hunt" }
 local ATHOME = { eat = true, craft = true, chests = true, bench = true, fire = true, cook = true, build = true, wall = true, plant = true }
 UI:loop(0.1, function()
     if not working() then
@@ -1268,7 +1480,7 @@ UI:loop(0.1, function()
         task.wait(0.5)
         return
     end
-    if G.night() and not nightOut or kit.on.route and not atHome() then goHome() end
+    if G.night() and not nightOut or on("route") and not atHome() then goHome() end
     local from = os.clock()
     for _, name in ipairs(STEPS) do
         if os.clock() - from > 0.002 then -- all checks in one frame would be a hitch
@@ -1287,7 +1499,7 @@ UI:loop(0.1, function()
         end
         if not UI:isAlive() then return end
     end
-    if not kit.on.route then
+    if not on("route") then
         say("Waiting", "There is nothing to do for the switches that are on.")
         if not G.night() then land() end
     else
@@ -1316,6 +1528,8 @@ local stats = groupRun:addStatGrid({
     { id = "day", label = "Day", value = "-" }, { id = "per", label = "Days per Night", value = "-" }, { id = "eta", label = "Day 100 In", value = "-" },
     { id = "fire", label = "Campfire", value = "-" }, { id = "kids", label = "Kids Home", value = "-" }, { id = "beds", label = "Beds", value = "-" },
 }, 3)
+kit.toggle(groupRun, "Load the Whole Map", "The game only loads what is close to you. This asks for the rest too, so chests, oil, kids and the Stronghold are found without going there.", "loadMap", true)
+local mapInfo = groupRun:addLabel("Map: -")
 local groupPlan = tabRoute:addGroup("How It Plays", true)
 groupPlan:addToggle("Work at Night", "Also leaves the camp at night. Faster, but when you die alone the run is over.", false, function(v) nightOut = v end, "nightOut")
 local groupSteps = tabRoute:addGroup("The Route", true)
@@ -1341,6 +1555,7 @@ kit.toggle(groupWork, "Beds and Benches", "Pulls wood and scrap from the whole m
 local groupLife = tabCamp:addGroup("Staying Alive", true)
 kit.toggle(groupLife, "Eat and Cook", "Eats when you get hungry and cooks meat.", "autoEat", false)
 kit.toggle(groupLife, "Open Chests", "Opens every chest without going there and takes better axes, swords, sacks and armour. The game throws your old one away.", "autoChests", false)
+kit.toggle(groupLife, "Pick Up Useful Stuff", "Takes all ammo on the map, it needs no slot. Of the rest only the best sword, one gun, one flashlight and 3 bandages or medkits. Drops the weaker sword or gun.", "loot", false)
 kit.toggle(groupLife, "Dodge Lightning", "Lightning shows where it hits 5 seconds before. This lifts you out of the way for a moment and puts you back.", "dodge", true)
 local rodRow = kit.toggle(groupLife, "Lightning Rods", "Makes lightning rods and places them at the camp. They catch the lightning and make it harmless. Needs Crafting Bench 3 and 8 scrap each.", "rods", false)
 UI:foldUnder(rodRow, groupLife:addSlider("Rods", "One more helps when the camp is big.", 1, 5, F.rods, function(v) F.rods = v end, { flag = "rodCount" }))
@@ -1370,9 +1585,84 @@ UI:loop(1, function()
     else
         wallInfo.Text = (("Wall: %d trees, %d studs from the fire"):format(all, F.radius()))
     end
+    mapInfo.Text = M.places > 0 and ("Map: %d places loaded"):format(#G.list("Map.Landmarks")) or "Map: not loaded yet"
     if strikes.all > 0 then boltInfo.Text = ("Lightning: %d strikes, %d caught by rods, %d dodged"):format(strikes.all, strikes.rods, dodged) end
     farmInfo.Text = (("Plots: %d of %d"):format(#F.built("Farm Plot"), F.plots))
 end)
+
+-- === DIAMONDS === measured: 1967 chests in 51 new matches held none, day 50 gives 2 and day 99 gives 3, a raid 5
+do
+    local FILE = "yoki_99nights_run.txt" -- tells the hub in the next match to go on. Only counts for three minutes
+    local MATCHES = 40 -- then it stops looking
+    local state = { matches = 0, got = 0, from = os.time() }
+    local function save(running)
+        pcall(function() env.writefile(FILE, running and ("%d %d %d %d"):format(os.time(), state.matches, state.got, state.from) or "off") end)
+    end
+    pcall(function()
+        local at, matches, got, from = env.readfile(FILE):match("^(%d+) (%d+) (%d+) (%d+)$")
+        if at and os.time() - tonumber(at) < 180 then
+            state = { matches = tonumber(matches), got = tonumber(got), from = tonumber(from), again = true }
+        end
+        env.writefile(FILE, "off")
+    end)
+    local groupRunD = tabDiamonds:addGroup("Diamond Run", true)
+    local runRow = kit.toggle(groupRunD, "Diamond Run", "Starts new matches until one has a Stronghold. Needs Load the Whole Map. Then it plays Run It All there and raids the Stronghold every time it opens. Only when you are alone, and never on a run past day 1.", "diamondRun", false, function(is)
+        if not is then save(false) state.again = false end
+    end)
+    local runInfo = groupRunD:addLabel("Diamonds: -")
+    local groupRaid = tabDiamonds:addGroup("Stronghold", true)
+    kit.toggle(groupRaid, "Raid When It Opens", "Flies to the Stronghold when it opens, hits all three floors of cultists from out of their reach and takes the Diamonds. Works together with Run It All.", "raid", false)
+    local raidInfo = groupRaid:addLabel("Stronghold: -")
+    groupRaid:addLabel("The Stronghold opens 20 minutes after a match starts, then every 20 minutes. Not every map has one.")
+
+    local start = LocalPlayer:GetAttribute("Diamonds")
+    local born, bigSince, leaving = os.clock(), nil, false
+    local function leave() -- lose this match and start the next one, like the game's own Play Again
+        leaving = true
+        state.matches += 1
+        save(true)
+        local queue = env.queue_on_teleport or env.queueonteleport or queue_on_teleport
+        if queue then pcall(queue, 'loadstring(game:HttpGet("https://raw.githubusercontent.com/Qryptic0/yoki/main/hub.lua", true))()') end
+        local _, hum = kit.parts()
+        if hum then hum.Health = 0 end
+        local from = os.clock()
+        while not workspace:GetAttribute("GameLost") and os.clock() - from < 30 do task.wait(0.1) end
+        for _ = 1, 15 do
+            if not UI:isAlive() then return end
+            G.tell("AcceptPlayAgain")
+            task.wait(2)
+        end
+        leaving = false
+    end
+    UI:loop(1, function()
+        start = start or LocalPlayer:GetAttribute("Diamonds")
+        local got = state.got + (LocalPlayer:GetAttribute("Diamonds") or 0) - (start or 0)
+        local left = S.left()
+        raidInfo.Text = not S.at and (S.sweeps > 0 and "Stronghold: none found on this map" or "Stronghold: not seen yet, it takes campfire level 4")
+            or left == 0 and (skipped("raid") and S.raids > 0 and "Stronghold: raided, the next clock starts soon" or "Stronghold: open now") or ("Stronghold: level %d, opens in %d:%02d"):format(S.level, left // 60, left % 60)
+        runInfo.Text = ("Diamonds: %d now, %d won, %d raids, %d other matches tried"):format(LocalPlayer:GetAttribute("Diamonds") or 0, got, S.raids, state.matches)
+        if not kit.on.diamondRun or leaving then return end
+        if G.level() >= 6 then bigSince = bigSince or os.clock() end
+        if S.look() then return end
+        local searched = S.sweeps >= 2 and bigSince and os.clock() - bigSince > 40 or os.clock() - born > 170
+        if not searched then return end
+        if #Players:GetPlayers() > 1 or G.day() > 1 then
+            UI:notify("No Stronghold on this map", G.day() > 1 and "Your run is past day 1, so it stays. Lose it yourself to look on." or "Others are here, so it stays.", "warning", 12)
+            kit.on.diamondRun = false
+            UI:setFlag("diamondRun", false)
+            UI:setFlag("route", true)
+            return
+        end
+        if state.matches >= MATCHES then
+            UI:setFlag("diamondRun", false)
+            return UI:notify("No Stronghold found", "It tried " .. MATCHES .. " matches and stops here.", "warning", 12)
+        end
+        UI:notify("No Stronghold on this map", "Starting a new match.", "info")
+        state.got = got
+        leave()
+    end)
+    if state.again then task.delay(1, function() if UI:isAlive() then UI:setFlag("diamondRun", true) end end) end
+end
 
 -- === FIND THINGS ===
 local groupSee = tabSee:addGroup("Through Walls", true)

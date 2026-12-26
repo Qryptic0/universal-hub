@@ -21,7 +21,7 @@ local farThing, asked -- something far away that has no parts until the game is 
 local pivot = M.GetPivot
 function M:GetPivot() return self == farThing and not self:FindFirstChildWhichIsA("BasePart", true) and at(900, 1, 0) or pivot(self) end
 function M:RequestStreamAroundAsync(spot)
-    asked = spot
+    if spot.X == 900 then asked = spot end
     if farThing and (farThing:GetPivot().Position - spot).Magnitude < 200 then make("Part", "HumanoidRootPart", farThing, { CFrame = farThing:GetPivot() }) end
 end
 
@@ -53,7 +53,7 @@ local events = make("Folder", "RemoteEvents", RS)
 for _, name in ipairs({ "ToolDamageObject", "RequestBagStoreItem", "RequestScrapItem", "CraftItem", "RequestPlaceStructure", "RequestConsumeItem", "RequestPlantItem", "KeyUsed", "RequestHotbarItem", "RequestEquipArmour" }) do
     make("RemoteFunction", name, events)
 end
-for _, name in ipairs({ "EquipItemHandle", "RequestStartDraggingItem", "StopDraggingItem", "RequestBagDropItem", "RequestBurnItem", "RequestCookItem", "RequestOpenItemChest", "RequestTakeDiamonds", "CreateLightning" }) do
+for _, name in ipairs({ "EquipItemHandle", "RequestStartDraggingItem", "StopDraggingItem", "RequestBagDropItem", "RequestBurnItem", "RequestCookItem", "RequestOpenItemChest", "RequestTakeDiamonds", "RequestDropItem", "CreateLightning" }) do
     make("RemoteEvent", name, events)
 end
 
@@ -192,13 +192,16 @@ end
 local took = {}
 function SERVER.RequestHotbarItem(item)
     table.insert(took, item.Name)
-    axe:Destroy()
     item.Parent = inv
-    axe = item
+    if item:GetAttribute("ToolName") == "GenericAxe" then
+        axe:Destroy()
+        axe = item
+    end
     return { Success = true }
 end
 function M:FireServer(...)
     table.insert(SENT, { self, "FireServer", select("#", ...), ... })
+    if self.Name == "RequestDropItem" then (...).Parent = items end
     if SERVER[self.Name] then SERVER[self.Name](...) end
 end
 function M:InvokeServer(...)
@@ -323,6 +326,25 @@ function GAME_TEST(UI, check)
     run(6)
     check("takes a loose Diamond", LP:GetAttribute("Diamonds") == 1, LP:GetAttribute("Diamonds"))
     UI:setFlag("autoChests", false)
+    clean()
+    local inv = LP:FindFirstChild("Inventory")
+    thing("Rifle Ammo", items, at(300, 1, 0), { Interaction = "Item", RifleAmmo = 6 })
+    thing("Revolver Ammo", items, at(310, 1, 0), { Interaction = "Item", AmmoType = "RevolverAmmo", RevolverAmmo = 6 })
+    for i = 1, 5 do thing("Bandage", items, at(50 + i, 1, 0), { Interaction = "Tool", ToolName = "Consumable", RestoreHealth = 50 }) end
+    thing("Revolver", items, at(60, 1, 0), { Interaction = "Tool", ToolName = "Firearm", ProjectileDamage = 15 })
+    thing("Rifle", items, at(61, 1, 0), { Interaction = "Tool", ToolName = "Firearm", ProjectileDamage = 35 })
+    UI:setFlag("loot", true)
+    run(20)
+    local bag, left = {}, {}
+    for _, t in ipairs(inv:GetChildren()) do bag[t.Name] = (bag[t.Name] or 0) + 1 end
+    for _, t in ipairs(items:GetChildren()) do left[t.Name] = (left[t.Name] or 0) + 1 end
+    check("takes all ammo", not left["Rifle Ammo"] and not left["Revolver Ammo"])
+    check("takes three bandages, not five", bag.Bandage == 3 and left.Bandage == 2, bag.Bandage)
+    check("goes straight for the best gun", not table.find(took, "Revolver"))
+    check("keeps only the best gun", bag.Rifle == 1 and not bag.Revolver, bag.Revolver)
+    UI:setFlag("loot", false)
+    for _, t in ipairs(inv:GetChildren()) do if t.Name == "Bandage" or t.Name == "Rifle" then t:Destroy() end end
+    clean()
     thing("Snowy Sapling", items, at(20, 1, 0), { Interaction = "Item" }, "Plantable")
     UI:setFlag("autoPlant", true)
     run(3)
@@ -344,6 +366,51 @@ function GAME_TEST(UI, check)
     bolt.OnClientEvent:Fire(V(8, 50, 0), 1, true)
     run(.8)
     check("lightning: a rod caught it, stay", me().Y < 10, me().Y)
+
+    -- the raid
+    clean()
+    function M:GetServerTimeNow() return 5000 end
+    local hold = tag(thing("Stronghold", marks, at(300, 1, 0), {}), "Stronghold")
+    local inside = attrs(make("Folder", "Functional", hold), { OpenTime = 5060, Level = 1 })
+    local start = make("Part", "TriggerZone", inside, { CFrame = at(290, 8, 0) })
+    LP:SetAttribute("Diamonds", 10)
+    local wave, alive = 0, {}
+    local function nextWave()
+        wave += 1
+        alive = {}
+        if wave <= 3 then
+            for i = 1, 2 do
+                local w = wolf(295 + i * 4, 0)
+                w.Name = "Cultist"
+                alive[i] = w
+            end
+        elseif wave == 4 then
+            inside:SetAttribute("Level", 2)
+            thing("Diamond", items, at(300, 50, 0), { Diamonds = 5 })
+        end
+    end
+    UI:setFlag("raid", true)
+    run(4)
+    check("raid: stays away while it is closed", away() < 60 and shown("opens in 1:00"), away())
+    inside:SetAttribute("OpenTime", 4990)
+    for _ = 1, 120 do
+        run(.5)
+        if wave == 0 and (me() - start.CFrame.Position).Magnitude < 9 then nextWave() end
+        if wave > 0 and wave < 4 then
+            local n = 0
+            for _, w in ipairs(alive) do if w.Parent then n += 1 end end
+            if n == 0 then nextWave() end
+        end
+        if LP:GetAttribute("Diamonds") == 15 and away() < 60 then break end
+    end
+    check("raid: wakes them and beats every wave", wave == 4, wave)
+    check("raid: takes the Diamonds", LP:GetAttribute("Diamonds") == 15, LP:GetAttribute("Diamonds"))
+    check("raid: comes home", away() < 60, away())
+    UI:setFlag("raid", false)
+    run(1)
+    hold:Destroy()
+    TAGS.Stronghold = {}
+    clean()
 
     -- performance
     local light = game:GetService("Lighting")
