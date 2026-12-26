@@ -32,6 +32,8 @@ local GAMES = {
     [9965411707] = { name = "Noob Incremental", url = "https://raw.githubusercontent.com/Qryptic0/yoki/main/noob_incremental.lua" },
     [7326934954] = { name = "Survive 99 Nights", url = "https://raw.githubusercontent.com/Qryptic0/yoki/main/survive_99_nights.lua",
         has = { "speedOn", "fly", "noclip", "esp" } },
+    [10766075166] = { name = "Ascendia Online", url = "https://raw.githubusercontent.com/Qryptic0/yoki/main/ascendia_online.lua",
+        has = { "esp" } },
 }
 local HUB_URL = "https://raw.githubusercontent.com/Qryptic0/yoki/main/hub.lua"
 local DEFAULT = { name = "Yoki", url = "https://raw.githubusercontent.com/Qryptic0/yoki/main/universal.lua" }

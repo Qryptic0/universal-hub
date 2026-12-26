@@ -25,6 +25,7 @@ do
     CFrame.lookAt = function(a, b) return pointed(a, (b - a).Unit) end
     CFrame.Angles = function() return plain() end
     CFrame.identity = plain()
+    cm.__eq = function(a, b) return a.Position == b.Position and a.LookVector == b.LookVector end -- or a part could not turn on the spot
     cm.__index = function(s, k)
         local look = rawget(s, "_look") or LOOK or v3(0, 0, -1)
         if k == "LookVector" then return look
