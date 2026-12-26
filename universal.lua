@@ -18,7 +18,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Yoki",
     subtitle     = "Any game",
-    version      = "v1.20",
+    version      = "v1.21",
     glyph        = "Y",
     configFolder = "UniversalHub",
     perPlace     = true, -- a speed that is fine in one game can get you kicked in another
@@ -87,6 +87,7 @@ UI:addHomeTab()
 local catPlayer, catGame, catMisc = UI:addCategory("Player"), UI:addCategory("Game"), UI:addCategory("Misc")
 local tabMove    = UI:addTab("Movement", catPlayer, { icon = "bolt" })
 local tabAuto    = UI:addTab("Auto", catPlayer, { icon = "play" })
+local tabLook    = UI:addTab("Avatar", catPlayer, { icon = "user" })
 local tabPlayers = UI:addTab("Players", catGame, { icon = "users" })
 local tabWorld   = UI:addTab("World", catGame, { icon = "globe" })
 local tabServer  = UI:addTab("Server", catMisc, { icon = "server" })
@@ -549,6 +550,309 @@ places:addButtonRow("Places", "Save where you stand and go back later.", {
         end, { confirmText = "Delete", style = "danger" })
     end },
 })
+-- === AVATAR ===
+-- Only the server can change what others see. So this builds a second character that only you see, hides your own one on
+-- your screen, and puts every body part of the new one where yours is. The game itself notices nothing.
+;(function()
+    local FILE = PLACES_DIR .. "/Avatar.json" -- one look for every game
+    local OWN = "Your own avatar"
+    -- Where an item goes. true: 3D clothes, which lie in layers over each other
+    local WORN = { Hat = "Hat", HairAccessory = "Hair", FaceAccessory = "Face", NeckAccessory = "Neck", ShoulderAccessory = "Shoulder",
+        FrontAccessory = "Front", BackAccessory = "Back", WaistAccessory = "Waist" }
+    local LAYERS = { TShirtAccessory = "TShirt", ShirtAccessory = "Shirt", PantsAccessory = "Pants", JacketAccessory = "Jacket", SweaterAccessory = "Sweater",
+        ShortsAccessory = "Shorts", LeftShoeAccessory = "LeftShoe", RightShoeAccessory = "RightShoe", DressSkirtAccessory = "DressSkirt" }
+    local BODY = { Shirt = "Shirt", Pants = "Pants", TShirt = "GraphicTShirt", Face = "Face", Head = "Head", DynamicHead = "Head", Torso = "Torso",
+        LeftArm = "LeftArm", RightArm = "RightArm", LeftLeg = "LeftLeg", RightLeg = "RightLeg" }
+    local LIMBS = { "Head", "Torso", "LeftArm", "RightArm", "LeftLeg", "RightLeg" }
+
+    local look = { on = false, name = OWN, user = nil, items = {} } -- items: { id, name, kind }
+    pcall(function()
+        if not env.isfile(FILE) then return end
+        local saved = HttpService:JSONDecode(env.readfile(FILE))
+        if type(saved.items) ~= "table" then return end
+        look.on, look.user, look.name = saved.on == true, tonumber(saved.user), tostring(saved.name or OWN)
+        for _, item in ipairs(saved.items) do
+            if tonumber(item[1]) and type(item[3]) == "string" then table.insert(look.items, { tonumber(item[1]), tostring(item[2]), item[3] }) end
+        end
+    end)
+    local function save()
+        pcall(function()
+            if not env.isfolder(PLACES_DIR) then env.makefolder(PLACES_DIR) end
+            env.writefile(FILE, HttpService:JSONEncode(look))
+        end)
+    end
+
+    local function describe() -- everything Roblox needs to build the character, and the names of what did not work
+        local desc = Players:GetHumanoidDescriptionFromUserId(look.user or LocalPlayer.UserId)
+        local worn, missing = desc:GetAccessories(true), {}
+        for i, item in ipairs(look.items) do
+            local id, kind = item[1], item[3]
+            local ok = pcall(function()
+                if kind == "Bundle" then
+                    local whole = Players:GetHumanoidDescriptionFromOutfitId(id)
+                    for _, limb in ipairs(LIMBS) do if whole[limb] ~= 0 then desc[limb] = whole[limb] end end
+                    if whole.Face ~= 0 then desc.Face = whole.Face end
+                    for _, extra in ipairs(whole:GetAccessories(true)) do table.insert(worn, extra) end
+                elseif BODY[kind] then
+                    desc[BODY[kind]] = id
+                else
+                    local layered = LAYERS[kind] ~= nil
+                    table.insert(worn, { AssetId = id, AccessoryType = Enum.AccessoryType[LAYERS[kind] or WORN[kind]], IsLayered = layered, Order = layered and 10 + i or nil })
+                end
+            end)
+            if not ok then table.insert(missing, item[2]) end
+        end
+        desc:SetAccessories(worn, true)
+        return desc, missing
+    end
+
+    -- The character you see
+    local shown = nil -- { char, model, root, head, up, joints, mine }
+    local building, failedFor, waitUntil = false, nil, 0
+    local function remove()
+        local s = shown
+        shown = nil
+        if not s then return end
+        s.model:Destroy()
+        for _, obj in ipairs(s.mine) do pcall(function() obj.LocalTransparencyModifier = 0 end) end
+    end
+    local function jointsOf(model) -- old and new kinds: child part name -> the two parts and where the joint sits in them
+        local list = {}
+        for _, j in ipairs(model:GetDescendants()) do
+            local a, b, at, bt
+            if j:IsA("Motor6D") then a, b, at, bt = j.Part0, j.Part1, j.C0, j.C1
+            elseif j.ClassName == "AnimationConstraint" and j.Attachment0 and j.Attachment1 then
+                a, b, at, bt = j.Attachment0.Parent, j.Attachment1.Parent, j.Attachment0.CFrame, j.Attachment1.CFrame
+            end
+            if a and b and a.Parent == model and b.Parent == model then list[b.Name] = { a = a, b = b, at = at, bt = bt:Inverse(), bt0 = bt } end
+        end
+        return list
+    end
+    local function own(char) -- what to hide: all of your body, not the tool in your hand
+        local list = {}
+        for _, obj in ipairs(char:GetDescendants()) do
+            if (obj:IsA("BasePart") or obj:IsA("Decal")) and not obj:FindFirstAncestorOfClass("Tool") then table.insert(list, obj) end
+        end
+        return list
+    end
+    local function build(char, hum, root)
+        local desc, missing = describe()
+        local model = Players:CreateHumanoidModelFromDescription(desc, hum.RigType)
+        if not look.on or not UI:isAlive() or LocalPlayer.Character ~= char or not root.Parent then model:Destroy() return end
+        local theirs, real = jointsOf(model), jointsOf(char)
+        local newRoot, newHum = model:FindFirstChild("HumanoidRootPart"), model:FindFirstChildOfClass("Humanoid")
+        local order, done = {}, { HumanoidRootPart = true } -- from the root outwards
+        local more = true
+        while more do
+            more = false
+            for name, j in pairs(theirs) do
+                if not done[name] and done[j.a.Name] and real[name] and real[name].a.Name == j.a.Name then
+                    done[name], more = true, true
+                    table.insert(order, { new = j, old = real[name] })
+                end
+            end
+        end
+        if not newRoot or #order < 5 then
+            model:Destroy()
+            failedFor = char
+            return UI:notify("Not in this game", "This game uses characters of its own, so your look doesn't fit on them.", "warning", 6)
+        end
+        model.Name = "YokiLook"
+        newHum.EvaluateStateMachine, newHum.BreakJointsOnDeath, newHum.RequiresNeck = false, false, false
+        newHum.DisplayDistanceType, newHum.HealthDisplayType = Enum.HumanoidDisplayDistanceType.None, Enum.HumanoidHealthDisplayType.AlwaysOff
+        local solid, skin = {}, {}
+        for _, obj in ipairs(model:GetDescendants()) do
+            if obj:IsA("LuaSourceContainer") or obj:IsA("Motor6D") or obj:IsA("Constraint") then obj:Destroy()
+            elseif obj:IsA("BasePart") then
+                obj.CanCollide, obj.CanTouch, obj.CanQuery, obj.Massless = false, false, false, true
+                if obj.Parent == model then
+                    obj.Anchored = true
+                    table.insert(solid, obj)
+                end
+                table.insert(skin, obj)
+            elseif obj:IsA("Decal") then table.insert(skin, obj) end
+        end
+        newRoot.Transparency = 1
+        remove()
+        newRoot.CFrame = root.CFrame
+        model.Parent = workspace.CurrentCamera -- where games don't look for players
+        shown = { char = char, model = model, root = root, newRoot = newRoot, head = model:FindFirstChild("Head"), order = order, solid = solid, skin = skin, mine = own(char),
+            up = (newHum.HipHeight + newRoot.Size.Y / 2) - (hum.HipHeight + root.Size.Y / 2) }
+        if #missing > 0 then UI:notify("Some items don't fit", table.concat(missing, ", "), "warning", 6) end
+    end
+    local function wear(again) -- again: the look itself changed
+        if again then failedFor = nil end
+        if building or not look.on then return end
+        local char, hum, root = parts()
+        if not (hum and root) or hum.Health <= 0 or failedFor == char then return end
+        if not again and (shown and shown.char == char or os.clock() < waitUntil) then return end
+        building = true
+        task.spawn(function()
+            local ok, err = pcall(build, char, hum, root)
+            building = false
+            if not ok then
+                waitUntil = os.clock() + 20
+                UI:log("Avatar: " .. tostring(err), "warning")
+                if again then UI:notify("Roblox gave no answer", "Your look could not be loaded. Trying again in 20 seconds.", "warning", 6) end
+            elseif look.dirty then
+                look.dirty = nil
+                wear(true)
+            end
+        end)
+    end
+    UI:loop(1, function()
+        local s = shown
+        if s and (LocalPlayer.Character ~= s.char or not s.root.Parent or not s.model.Parent) then remove() s = nil end
+        if s then s.mine = own(s.char) end -- games add things to you
+        wear()
+    end)
+    UI:track(RunService.Stepped:Connect(function() -- Roblox makes a body solid again all the time
+        if shown then for _, part in ipairs(shown.solid) do part.CanCollide = false end end
+    end))
+    RunService:BindToRenderStep("YokiLook", 2000, function() -- after the camera and your own character
+        local s = shown
+        if not s or not s.root.Parent or not s.model.Parent then return end
+        s.newRoot.CFrame = realCFrame(s.root) * CFrame.new(0, s.up, 0)
+        for _, o in ipairs(s.order) do
+            local old, new = o.old, o.new
+            local turn = (old.a.CFrame * old.at):ToObjectSpace(old.b.CFrame * old.bt0)
+            new.b.CFrame = new.a.CFrame * new.at * turn * new.bt
+        end
+        for _, obj in ipairs(s.mine) do obj.LocalTransparencyModifier = 1 end
+        local cam = workspace.CurrentCamera
+        local near = s.head and cam and (cam.CFrame.Position - s.head.Position).Magnitude < 1.5 and 1 or 0 -- first person
+        if near ~= s.near then
+            s.near = near
+            for _, obj in ipairs(s.skin) do obj.LocalTransparencyModifier = near end
+        end
+    end)
+    UI:onUnload(function()
+        look.on = false
+        RunService:UnbindFromRenderStep("YokiLook")
+        remove()
+    end)
+
+    -- The page
+    local you = tabLook:addGroup("Your Look", true)
+    you:addBanner("Only you see it. For everyone else you keep your normal avatar.", "info")
+    local list, wearing
+    local function names()
+        local out = {}
+        for i, item in ipairs(look.items) do out[i] = i .. ". " .. item[2] end
+        return #out > 0 and out or { "Nothing added" }
+    end
+    local function changed(quiet_)
+        list.setOptions(names(), math.max(1, #look.items))
+        wearing.Text = "Starts from: " .. look.name .. ". Items added: " .. #look.items .. "."
+        save()
+        if quiet_ then return end
+        if building then look.dirty = true else wear(true) end
+    end
+    local wearSwitch = you:addToggle("Wear It", "Your look below, in every game where you open Yoki.", look.on, function(on)
+        look.on = on
+        save()
+        if on then wear(true) else remove() end
+    end, "wearLook")
+    local function startWearing()
+        if look.on then return changed() end
+        changed(true)
+        look.on = true
+        wearSwitch.set(true)
+        save()
+        wear(true)
+    end
+    you:addInput("Copy a Player", "Their username. Takes over their whole avatar.", "Username", "", function(text, enter)
+        text = text:match("^%s*@?(.-)%s*$")
+        if text == "" or not enter then return end
+        local ok, id = pcall(function() return Players:GetUserIdFromNameAsync(text) end)
+        if not ok or not id then return UI:notify("Not found", "There is no player called " .. text .. ". Use the username, not the display name.", "warning") end
+        look.user, look.name, look.items = id, text, {}
+        startWearing()
+    end)
+    you:addButton("Start Again", "Back to your own avatar, without the added items.", "Reset", function()
+        look.user, look.name, look.items = nil, OWN, {}
+        changed()
+    end)
+    list = you:addDropdown("Added Items", "Pick one to take it off again.", names(), 1, function() end)
+    you:addButton("Take It Off", "The item picked above.", "Remove", function()
+        local _, i = list.get()
+        if not look.items[i] then return UI:notify("Nothing to take off", "Add something from the catalog first.", "info") end
+        table.remove(look.items, i)
+        changed()
+    end)
+    wearing = you:addLabel("")
+    changed(true)
+
+    local shop = tabLook:addGroup("Catalog", true)
+    shop:addBanner("You don't buy anything here: no Robux, and nothing goes into your inventory.", "info")
+    local KINDS = { { "Everything" }, { "Full characters", bundle = true }, { "Hats", "Hat" }, { "Hair", "HairAccessory" }, { "Heads", "DynamicHead" }, { "Faces", "Face" },
+        { "Face accessories", "FaceAccessory" }, { "Back", "BackAccessory" }, { "Shoulders", "ShoulderAccessory" }, { "Neck", "NeckAccessory" }, { "Waist", "WaistAccessory" },
+        { "Shirts", "Shirt" }, { "Pants", "Pants" }, { "3D jackets", "JacketAccessory" }, { "3D shirts", "ShirtAccessory" }, { "3D pants", "PantsAccessory" } }
+    local kind, found, results = 1, {}, nil
+    local labels = {}
+    for i, k in ipairs(KINDS) do labels[i] = k[1] end
+    local function put(id, name, type_)
+        if type_ == "Bundle" then -- the number of the outfit is inside the bundle
+            local ok, outfit = pcall(function()
+                for _, part in ipairs(game:GetService("AssetService"):GetBundleDetailsAsync(id).Items) do if part.Type == "UserOutfit" then return part.Id end end
+            end)
+            if not ok or not outfit then return UI:notify("Can't use this one", name .. " has no complete outfit.", "warning") end
+            id = outfit
+        elseif not (BODY[type_] or WORN[type_] or LAYERS[type_]) then
+            return UI:notify("Can't wear this", name .. " is not clothing, an accessory or a body part.", "warning")
+        end
+        for i = #look.items, 1, -1 do -- one shirt, one face, one body
+            local old = look.items[i]
+            if old[1] == id or old[3] == type_ and (BODY[type_] or type_ == "Bundle") then table.remove(look.items, i) end
+        end
+        table.insert(look.items, { id, name, type_ })
+        startWearing()
+        UI:notify("Put on", name, "success", 3)
+    end
+    shop:addDropdown("Kind", "What to search for.", labels, 1, function(_, i) kind = i or 1 end)
+    shop:addInput("Search", "Press Enter. For example: black hair, crown, knight.", "Name", "", function(text, enter)
+        text = text:match("^%s*(.-)%s*$")
+        if text == "" or not enter then return end
+        local ok, page = pcall(function()
+            local search = CatalogSearchParams.new()
+            search.SearchKeyword = text
+            if KINDS[kind].bundle then search.BundleTypes = { Enum.BundleType.BodyParts }
+            elseif KINDS[kind][2] then search.AssetTypes = { Enum.AvatarAssetType[KINDS[kind][2]] } end
+            return game:GetService("AvatarEditorService"):SearchCatalog(search):GetCurrentPage()
+        end)
+        if not ok then return UI:notify("Search failed", "Roblox gave no answer. Try again in a moment.", "warning") end
+        found = {}
+        local shownNames = {}
+        for _, item in ipairs(page) do
+            local type_ = item.ItemType == "Bundle" and "Bundle" or tostring(item.AssetType)
+            if type_ == "Bundle" or BODY[type_] or WORN[type_] or LAYERS[type_] then
+                table.insert(found, { item.Id, tostring(item.Name), type_ })
+                local price = tonumber(item.Price)
+                shownNames[#found] = ("%d. %s%s"):format(#found, item.Name, price and price > 0 and " (" .. price .. " Robux)" or "")
+            end
+        end
+        results.setOptions(#found > 0 and shownNames or { "Nothing found" }, 1)
+        UI:notify(#found > 0 and "Found " .. #found or "Nothing found", #found > 0 and "Pick one below and press Put On." or "Try another word or another kind.", "info", 3)
+    end)
+    results = shop:addDropdown("Results", "The price is what it costs in the real shop.", { "Search first" }, 1, function() end)
+    shop:addButton("Put It On", "The result picked above.", "Put On", function()
+        local _, i = results.get()
+        local item = found[i]
+        if not item then return UI:notify("Search first", "Type a word above and press Enter.", "info") end
+        put(item[1], item[2], item[3])
+    end, "accent")
+    shop:addInput("Number or Link", "Of an item on the Roblox site. Press Enter.", "Item link", "", function(text, enter)
+        local id = tonumber(text:match("catalog/(%d+)") or text:match("bundles/(%d+)") or text:match("^%s*(%d+)%s*$"))
+        if not enter or not id then return end
+        local bundle = text:find("bundles/", 1, true) ~= nil
+        local ok, item = pcall(function()
+            return game:GetService("AvatarEditorService"):GetItemDetails(id, bundle and Enum.AvatarItemType.Bundle or Enum.AvatarItemType.Asset)
+        end)
+        if not ok or type(item) ~= "table" then return UI:notify("Not found", "There is no item with that number.", "warning") end
+        put(id, tostring(item.Name), bundle and "Bundle" or tostring(item.AssetType))
+    end)
+end)()
+
 -- Where you died. After a fall out of the map that is the last ground you stood on, or you would fall again
 do
     local diedAt, ground, noted = nil, nil, nil -- noted: the character whose death is known
