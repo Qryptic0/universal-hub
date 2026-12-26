@@ -73,8 +73,10 @@ It is off until you switch on *Record*. That puts a hook on the game's calls, wh
 - **Players:** names, distance and health through walls, anti-fling, go to a player, watch a player, alerts when a friend or staff joins, leave when staff join
 - **World:** saved places, back to where you died, Ctrl + click to go, find objects by name, freecam, unlimited zoom, full bright, no fog, field of view
 - **Server:** anti-AFK, auto-rejoin, quiet or random server, rejoin
+- **Network:** stay behind, offset or fake lag, so others see you somewhere else than where you are, and a ghost that shows you where
 - **Performance:** low graphics, FPS limit
 - **New Hub:** a ready-made AI prompt for building a hub for the game you are in, with recordings of what the game sends
 
-Every tool puts things back as they were when you turn it off or close the hub. Settings are saved per game.
+Every tool puts things back as they were when you turn it off or close the hub.
+To keep your settings, press *Save* under *Settings > Configs* and switch on *Auto-Load on Run*. The default hub keeps them per game.
 Some games check for speed or flying and can kick or ban you.

@@ -59,7 +59,7 @@ local function fileOf(url)
 end
 local function kept(url)
     local ok, src = pcall(function() return env.isfile(fileOf(url)) and env.readfile(fileOf(url)) end)
-    return ok and type(src) == "string" and loadstring(src) and src or nil
+    return ok and type(src) == "string" and src ~= "" and loadstring(src) and src or nil
 end
 local function keep(url, src)
     pcall(function()
@@ -91,6 +91,7 @@ end
 -- For files a hub needs, like the library. Hubs call it through env._UniversalHub.get
 local function get(url)
     local old = kept(url)
+    if old and url:find("/refs/tags/", 1, true) then return old end -- a released version never changes: no need to wait for it again
     local src = download(url, old and 1 or 3)
     if src and loadstring(src) then
         keep(url, src)
@@ -254,7 +255,7 @@ local function check(r)
     local told = r.offered ~= nil
     r.offered = src
     if told then return false end -- the message is still there, and Reload takes the newest
-    r.ui:notify("Update ready", r.hub.name .. " has a new version. Reload when it suits you.", "info", math.huge, {
+    r.ui:notify("Update ready", r.hub.name .. " has a new version. Reload when it suits you: it starts with the settings you saved.", "info", math.huge, {
         actionText = "Reload",
         onAction = function()
             task.defer(function()

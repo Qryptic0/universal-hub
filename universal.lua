@@ -3,7 +3,7 @@
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local shared = env._UniversalHub -- set by hub.lua, which keeps a copy of every download for when GitHub is down
 local function download(url) return shared and shared.get(url) or game:HttpGet(url, true) end
-local CoolGUI = loadstring(download("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.13/library.lua"))()
+local CoolGUI = loadstring(download("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.14/library.lua"))()
 local HUB_URL = "https://raw.githubusercontent.com/Qryptic0/yoki/main/hub.lua"
 
 local Players = game:GetService("Players")
@@ -18,7 +18,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Yoki",
     subtitle     = "Any game",
-    version      = "v1.18",
+    version      = "v1.19",
     glyph        = "Y",
     configFolder = "UniversalHub",
     perPlace     = true, -- a speed that is fine in one game can get you kicked in another
@@ -375,7 +375,7 @@ UI:onUnload(clearTags)
 
 -- Someone flings you by spinning their character into yours, so nobody's body can touch you anymore
 do
-    local on, bodies, changed = false, {}, setmetatable({}, { __mode = "k" }) -- changed: part -> true, solid before
+    local on, bodies, changed = false, {}, {} -- changed: part -> true, solid before. Not a weak table: Roblox empties those too early
     local function findBodies()
         bodies = {}
         for _, plr in ipairs(Players:GetPlayers()) do
@@ -383,6 +383,9 @@ do
             for _, part in ipairs(char and char:GetDescendants() or {}) do
                 if part:IsA("BasePart") then table.insert(bodies, part) end
             end
+        end
+        for part in pairs(changed) do -- players who left or respawned
+            if not part:IsDescendantOf(workspace) then changed[part] = nil end
         end
     end
     local function solidAgain()
@@ -763,7 +766,7 @@ end
 
 local servers = tabServer:addGroup("Servers", true)
 local function travel(how, opts)
-    local ok, src = pcall(function() return game:HttpGet("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.13/addons/serverhop.lua") end)
+    local ok, src = pcall(download, "https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.14/addons/serverhop.lua")
     local fn = ok and loadstring(src)
     if not fn then return UI:notify("Could not hop", "The hop helper did not download. Try again.", "danger") end
     opts.autoExecUrl = reload and HUB_URL or nil
@@ -841,7 +844,6 @@ end)
 
 tabServer:addGroup("This Server", true):addCopyRow("Copy Server ID", "Lets a friend find this exact server.", function() return game.JobId end, "Copy")
 
--- === PERFORMANCE ===
 -- === NETWORK ===
 -- Your own PC moves your character and tells the server where it is, right after each frame. So for just that moment
 -- the character stands somewhere else, and before the next picture is drawn it is back. Only the server and the
@@ -1070,35 +1072,41 @@ UI:loop(0.5, function()
 end)
 tabNet:addGroup("Good to Know", true):addLabel("Hits and pickups can count at the spot others see. Does nothing while you sit. If the game moves you itself, like at a new round, switch these off first. Games that check for teleporting can kick or ban you.")
 
+-- === PERFORMANCE ===
 local perf = tabPerf:addGroup("Less Lag", true)
-local lowOn, lowKeep, qualityKeep = false, override(), override()
-local EFFECTS = { "ParticleEmitter", "Trail", "Beam", "Smoke", "Fire", "Sparkles", "PostEffect" }
-local function calm(obj)
-    for _, class in ipairs(EFFECTS) do
-        if obj:IsA(class) then return lowKeep.set(obj, "Enabled", false) end
-    end
-end
-switches.lowGraphics = perf:addToggle("Low Graphics", "Lowest quality, no particles, trails or blur.", false, function(on)
-    lowOn = on
-    if not on then
-        qualityKeep.restore()
-        return lowKeep.restore()
-    end
-    pcall(function() qualityKeep.set(settings().Rendering, "QualityLevel", Enum.QualityLevel.Level01) end)
-    for _, root in ipairs({ workspace, Lighting }) do
-        for i, obj in ipairs(root:GetDescendants()) do
-            if i % 5000 == 0 then
-                task.wait()
-                if not lowOn then return end
-            end
-            calm(obj)
+do
+    local lowOn, lowKeep, qualityKeep = false, override(), override()
+    local EFFECTS = { "ParticleEmitter", "Trail", "Beam", "Smoke", "Fire", "Sparkles", "PostEffect" }
+    local function calm(obj)
+        for _, class in ipairs(EFFECTS) do
+            if obj:IsA(class) then return lowKeep.set(obj, "Enabled", false) end
         end
     end
-end, "lowGraphics")
-for _, root in ipairs({ workspace, Lighting }) do
-    UI:track(root.DescendantAdded:Connect(function(obj) if lowOn then calm(obj) end end))
+    local newThings = {} -- connections, only while the switch is on: some maps add hundreds of objects a second
+    switches.lowGraphics = perf:addToggle("Low Graphics", "Lowest quality, no particles, trails or blur.", false, function(on)
+        lowOn = on
+        for _, conn in ipairs(newThings) do conn:Disconnect() end
+        table.clear(newThings)
+        if not on then
+            qualityKeep.restore()
+            return lowKeep.restore()
+        end
+        for _, root in ipairs({ workspace, Lighting }) do table.insert(newThings, UI:track(root.DescendantAdded:Connect(calm))) end
+        pcall(function() qualityKeep.set(settings().Rendering, "QualityLevel", Enum.QualityLevel.Level01) end)
+        for _, root in ipairs({ workspace, Lighting }) do
+            for i, obj in ipairs(root:GetDescendants()) do
+                if i % 5000 == 0 then
+                    task.wait()
+                    if not lowOn then return end
+                end
+                calm(obj)
+            end
+        end
+    end, "lowGraphics")
+    UI:loop(30, function()
+        for _, keep in ipairs({ lowKeep, speedKeep, jumpKeep, clipKeep, quickKeep }) do keep.forgetGone() end
+    end)
 end
-UI:loop(30, function() if lowOn then lowKeep.forgetGone() end end)
 
 local setCap, getCap = env.setfpscap or setfpscap, env.getfpscap or getfpscap
 local fpsOn, fps, oldCap = false, 30, nil
@@ -1299,7 +1307,7 @@ Build a Yoki hub for the Roblox game "{NAME}".
 
 ## How to build it
 - Read this page first and follow it. It has the steps, the rules, ready-made parts and the tests: https://raw.githubusercontent.com/Qryptic0/yoki/main/AGENTS.md
-- Then read the one page about the library, not library.lua: https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.13/docs/AI_CHEATSHEET.md
+- Then read the one page about the library, not library.lua: https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.14/docs/AI_CHEATSHEET.md
 - Start from https://raw.githubusercontent.com/Qryptic0/yoki/main/template.lua and name the file {FILE}
 - If you can't open these links, tell me. Don't guess what is in them.
 - What a remote takes is only known where the notes have a recording. Compare its examples to see what changes each time. Don't guess the others: look them up in the game's scripts if you can, or tell me what to record.

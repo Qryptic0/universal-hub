@@ -2,9 +2,9 @@
 local LP = game:GetService("Players").LocalPlayer
 local fails = 0; local function ok(n, c, x) if not c then fails += 1 end; print((c and "ok   " or "FAIL ") .. n .. (x ~= nil and "  (" .. tostring(x) .. ")" or "")) end
 local RAW = "https://raw.githubusercontent.com/Qryptic0/"
-local S, U, H, L = RAW .. "spts-testing/main/spts_utility.lua", RAW .. "yoki/main/universal.lua", RAW .. "yoki/main/hub.lua", RAW .. "cool-gui/refs/tags/v3.13/library.lua"
-local WEB, ran, hang, gets = {}, {}, false, 0
-local function http(self, url) gets += 1; if hang then task.wait(1e6) end; local r = WEB[url]; if r == nil then error("HTTP 404") end; return r end
+local S, U, H, L = RAW .. "spts-testing/main/spts_utility.lua", RAW .. "yoki/main/universal.lua", RAW .. "yoki/main/hub.lua", RAW .. "cool-gui/refs/tags/v3.14/library.lua"
+local WEB, ran, hang, gets, libs = {}, {}, false, 0, 0
+local function http(self, url) gets += 1; if url == L then libs += 1 end; if hang then task.wait(1e6) end; local r = WEB[url]; if r == nil then error("HTTP 404") end; return r end
 local gm = IM.__index; IM.__index = function(s, k) if k == "HttpGet" then return http end return gm(s, k) end
 local env = getgenv(); local last = {}
 loadstring = function(src, name)
@@ -29,6 +29,8 @@ local SP = 767752328
 ok("offline on the very first start only explains", go(SP, {}) == "" and #NOTES == 2, NOTES[1])
 ok("normal start", go(SP, { [S] = "v1", [U] = "uni", [L] = "lib", [H] = "loader" }) == "v1" and #NOTES == 0)
 local names = {}; for k, v in pairs(fs) do if k:find("Backup") then table.insert(names, k) end end; table.sort(names); ok("hub, library and loader kept", #names == 4, table.concat(names, " "))
+libs = 0; ok("the library is not downloaded again", go(SP, { [S] = "v1", [U] = "uni", [L] = "lib", [H] = "loader" }) == "v1" and libs == 0, libs)
+local libFile; for k in pairs(fs) do if k:find("library") then libFile = k end end; fs[libFile] = ""; ok("unless the kept copy is empty", go(SP, { [S] = "v1", [U] = "uni", [L] = "lib", [H] = "loader" }) == "v1" and libs == 1 and fs[libFile] == "lib", libs)
 errs("normal")
 ok("GitHub down: last version starts", go(SP, {}) == "v1" and #NOTES == 1 and windows() == 1, NOTES[1])
 hang = true; closeAll(); ran, NOTES = {}, {}; run(6); task.spawn(LOADER); run(75); ok("GitHub never answers: still starts", ran[1] == "v1", #NOTES .. " notes"); hang = false
