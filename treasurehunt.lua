@@ -7,7 +7,7 @@
 --   The server takes hits up to 50 studs away, also through sand, as fast as the shovel's own speed. You must hold it.
 --     With the Quick Dig pass no shovel is slower than once per second.
 --   Sand is worth what the hut pays where you SELL it, not where you dug it. You have to stand on the sell pad.
---   Shops and crates work from anywhere.
+--   Shops and crates work from anywhere. A hut takes your sand once every 2 seconds.
 --   Rebirth: costs (rebirths ^ 1.5 + 1) * 500,000 coins and gives +0.5x sand and chest value and 50 rubies.
 --     It takes your coins, sand, backpacks, shovels AND pets (the game's own text leaves the pets out).
 --   Breaking a block shows the ones around it. One in twenty is a chest, and deeper means better chests.
@@ -32,7 +32,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Treasure Hunt",
     subtitle     = "Digs, sells and rebirths for you",
-    version      = "v1.13",
+    version      = "v1.14",
     glyph        = "T",
     theme        = "obsidian",
     configFolder = "TreasureHuntSimulator",
@@ -110,14 +110,14 @@ end
 local function poll()
     if not ready then return false end
     asked += 1
-    local mine = asked
+    local mine, at = asked, os.clock()
     local s = table.pack(pcall(function() return Events.GetStats:InvokeServer() end))
     if not s[1] or type(s[2]) ~= "number" or type(s[8]) ~= "number" or mine < answered then return false end
     answered = mine
     table.remove(s, 1)
     local now = {
         rebirths = s[1], sand = tonumber(s[2]) or 0, bag = s[3], shovel = s[4], pet = s[5], coins = s[7], rubies = tonumber(s[15]) or 0,
-        owned = set(s[38]), passes = set(s[39]), islands = set(s[42]), totalSand = tonumber(s[9]) or 0, raw = s,
+        owned = set(s[38]), passes = set(s[39]), islands = set(s[42]), totalSand = tonumber(s[9]) or 0, raw = s, at = at,
     }
     if me then
         earned += math.max(0, now.coins - me.coins)
@@ -261,7 +261,7 @@ local function config(tool, name) return value(tool:FindFirstChild("Configuratio
 
 -- Damage that is on its way: the server answers a moment later, and a second hit on a finished block is a wasted one
 local power = 1 -- what one hit takes right now
-local seenBonus
+local seenBonus, bonusKnown
 local function left(b)
     local health = b:FindFirstChild("Health")
     if not health then return 0 end
@@ -270,7 +270,7 @@ local function left(b)
         if h < s.seen then
             local drop = s.seen - h
             local extra = drop - s.base
-            if extra >= 0 and extra == seenBonus then bonus = extra end -- twice the same: that is it
+            if extra >= 0 and extra == seenBonus then bonus, bonusKnown = extra, true end -- twice the same: that is it
             if s.count == 1 then seenBonus = extra end
             s.count, s.seen = math.max(0, s.count - math.max(1, math.floor(drop / power + 0.5))), h
         end
@@ -477,15 +477,20 @@ local areaInfo = area:addStatGrid({ { id = "depth", label = "Your depth", value 
 -- === REBIRTH AND SHOP TAB ===
 local again = tabSpend:addGroup("Rebirth", true)
 again:addBanner("A rebirth takes your coins, sand, backpacks, shovels and pets. You keep rubies, skins, hats and mines.", "warning")
-toggle(again, "Auto Rebirth", "As soon as you can pay, again and again. Needs Auto Sell, and Auto Dig to go on.", "rebirth", false, function(v)
-    if v then UI:notify("Auto Rebirth is on", "It takes your coins, shovels and pets as soon as you can pay.", "warning", 8) end
+toggle(again, "Auto Rebirth", "As fast as possible, again and again. Also turns on Auto Dig, Auto Sell and Auto Buy Shovels.", "rebirth", false, function(v)
+    if not v then return end
+    UI:notify("Auto Rebirth is on", "It takes all your coins, shovels and pets as soon as you can pay.", "warning", 8)
+    if not (on.autoChest or on.bestRubies or on.depth) then
+        for _, flag in ipairs({ "dig", "sell", "shovels" }) do if not on[flag] then UI:setFlag(flag, true) end end
+    end
 end)
 local bar = again:addProgressBar("Next Rebirth", "Your coins and the sand you carry.", 0)
 local counts = again:addStatGrid({
     { id = "rebirths", label = "Rebirths", value = "-" },
     { id = "worth", label = "Sand and chest value", value = "-" },
     { id = "done", label = "Done by this hub", value = "0" },
-}, 3)
+    { id = "each", label = "Seconds each", value = "-" },
+}, 2)
 local shop = tabSpend:addGroup("Shop", true)
 toggle(shop, "Auto Buy Shovels", "The best one you can pay for with coins. Never the Robux ones.", "shovels")
 toggle(shop, "Auto Buy Pets", "Pets add dig power. A rebirth takes them, so then it only buys what pays off.", "pets")
@@ -1083,6 +1088,229 @@ function zone.hunt()
     return b
 end
 
+-- Rebirths as fast as they go. What counts, measured live: only sand below about 1,800 studs is strong
+-- enough to give a full hit, the hut takes sand once every 2 seconds, and a faster shovel pays for itself.
+;(function()
+    local rush = { sold = -9, times = {}, fired = {} }
+    zone.rush = rush
+    local TRIP, BACK = 0.2, 0.2 -- selling, and buying plus the way back
+    local function back() -- to the sand
+        goTo(rush.pos)
+        settle = math.min(settle, os.clock() + 0.2) -- the server knew it after 0.16 s
+    end
+    function rush.each()
+        local t = rush.times
+        return #t >= 2 and ("%.1f"):format((t[#t] - t[1]) / (#t - 1)) or "-"
+    end
+    function rush.active() return rebirthing() and on.dig and on.sell and not on.autoChest and not on.bestRubies end
+
+    local function choose()
+        local mine = digMine()
+        if not mine then return end
+        local top -- where one block takes at least one full hit, also with a better shovel
+        local layer = 0
+        local strong = bonusKnown and power or 10000 -- near the top every block breaks at once, which says nothing: go deep until one holds
+        for _, row in ipairs(HEALTH) do
+            if row[2] * mine.hard >= strong * 1.05 then top = 3.5 - (layer + 1) * 6 break end
+            layer = row[1]
+        end
+        local hole
+        for name, p in pairs(gone) do
+            if p ~= true and p.Y > LOWEST + 200 and badHole[name] ~= collapsed and (not hole or p.Y < hole.Y) and mineAt(p) == mine then hole = p end
+        end
+        local place = { mine = mine, collapse = collapsed, top = top or 3.5, hole = hole, choice = chosenMine, base = bonus + petPower(), known = bonusKnown }
+        local time = value(workspace:FindFirstChild("Settings"), "TimeUntilCollapse") or 600
+        local from = hole and hole.Y or 3.5
+        local way = math.max(0, from - place.top) / 12 * pause((TOOLS[me.shovel] or { speed = 1 }).speed)
+        place.down = way > 0 and way < time * 0.5 -- not worth it right before the mine fills up again
+        dive, rush.place = nil, place
+        if place.down then dive = { mine = mine, choice = depthMine, collapse = collapsed, hole = hole } end
+        emptySince = nil
+        rush.pos = hole or surface(mine)
+        visit(rush.pos)
+    end
+
+    local function carried() -- the sand you will have when the hits on their way have landed
+        local sum = me.sand
+        for i = #rush.fired, 1, -1 do
+            local f = rush.fired[i]
+            if f[1] < me.at then table.remove(rush.fired, i) else sum += f[2] end
+        end
+        return sum
+    end
+    local function buyNow(name)
+        doing = "Buying " .. name
+        Events.Checkout:FireServer(name)
+        back()
+        local t = os.clock()
+        repeat poll() until me.owned[name] or os.clock() - t > 2 or not UI:isAlive()
+        if not me.owned[name] then failed[name] = os.clock() + 300 else nextHit = 0 end
+    end
+    local function sellNow()
+        doing = "Selling"
+        local hut = bestHut()
+        rush.pos = spot or rush.pos
+        goTo(hut.sell)
+        task.wait(math.max(0.06, rush.sold + 1.95 - os.clock()))
+        local t, over = os.clock(), false
+        task.spawn(function() -- it takes the first one after you arrived
+            while not over and UI:isAlive() do
+                Events.AreaSell:FireServer()
+                task.wait(0.06)
+            end
+        end)
+        repeat poll() until me.sand <= 0 or os.clock() - t > 4 or not UI:isAlive()
+        over = true
+        rush.sold, lastSell, carrying, rush.fired = os.clock() - 0.05, os.clock(), false, {}
+        if me.sand > 0 then
+            soldOut = os.clock() + 20
+            UI:notify("Could not sell", "The hut did not take your sand. Trying again in 20 seconds.", "warning", 6)
+        end
+    end
+    local function rebirthNow()
+        doing = "Rebirth"
+        local before, t = me.rebirths, os.clock()
+        Events.Rebirth:FireServer()
+        back()
+        repeat poll() until me.rebirths > before or os.clock() - t > 4 or not UI:isAlive()
+        if me.rebirths <= before then failed.rebirth = os.clock() + 15 return end
+        rebirthsDone += 1
+        nextHit, rush.fired = 0, {}
+        table.insert(rush.times, os.clock())
+        if #rush.times > 11 then table.remove(rush.times, 1) end
+        UI:log("Rebirth " .. me.rebirths .. ": sand and chests are worth " .. (1 + 0.5 * me.rebirths) .. "x", "success")
+    end
+
+    -- Works out the whole way to the next rebirth: how many hits first, which shovel then, how many hits after
+    local function choice(rich, need, price)
+        local tool = TOOLS[me.shovel]
+        if not tool then return nil end
+        local clock_ = os.clock()
+        local w, v = pause(tool.speed), price * power
+        local first = math.max(0, nextHit - clock_)
+        local again_ = math.max(0, rush.sold + 2 - clock_)
+        local function hits(n, wait) return n > 0 and (n - 1) * wait or 0 end
+        local n = math.max(0, math.ceil((need - rich) / v))
+        local bestTime = math.max(first + hits(n, w) + 0.1, again_) + TRIP
+        local item, after
+        if not on.shovels then return nil end
+        for name, t in pairs(TOOLS) do
+            if not t.island and not me.owned[name] and (failed[name] or 0) < clock_ and (pause(t.speed) < w or t.dig > tool.dig) then
+                for k = 0, 12 do
+                    local money = rich + k * v - t.price
+                    if money >= 0 then
+                        local v2, w2 = v + (t.dig - tool.dig) * price, pause(t.speed) * (t.auto and 1.05 or 1)
+                        local left_ = math.max(1, math.ceil((need - money) / v2))
+                        local sale = me.coins >= t.price and k == 0 and 0 or math.max(k > 0 and first + hits(k, w) + 0.1 or 0, again_) + TRIP
+                        local total = math.max(sale + BACK + hits(left_, w2) + 0.1, sale > 0 and sale + 2 or again_) + TRIP
+                        if total < bestTime - 0.05 or (item and total < bestTime + 0.01 and k > after) then bestTime, item, after = math.min(total, bestTime), t, k end
+                    end
+                end
+            end
+        end
+        return item, after
+    end
+    local function fasterDown(rich) -- on the way down a hit is a hit, only the speed counts
+        local tool = TOOLS[me.shovel]
+        if not (tool and on.shovels) then return nil end
+        local steps = math.max(0, (spot and spot.Y or 0) - rush.place.top) / 12
+        local w = math.max(pause(tool.speed), answer())
+        local best, gain = nil, 2
+        for name, t in pairs(TOOLS) do
+            if not t.island and not me.owned[name] and t.price <= rich and (failed[name] or 0) < os.clock() then
+                local g = (w - math.max(pause(t.speed), answer())) * steps
+                if g > gain + 0.01 or (best and g > gain - 0.01 and t.price < best.price) then best, gain = t, g end
+            end
+        end
+        return best
+    end
+
+    local function target() -- the block that gives the most sand for one hit, in reach
+        local best, score, lowest_, low
+        for _, b in ipairs(near()) do
+            local rest = left(b)
+            if rest > 0 and not (chests[b] and not chestTime(b)) then
+                local y = b.Position.Y
+                local s
+                if chests[b] then s = rest <= power and 0.5 or 0 -- only to clear the way
+                else s = math.min(rest / power, 1) end
+                s -= (b.Position - spot).Magnitude * 0.0001
+                if not score or s > score then best, score = b, s end
+                if y > LOWEST and not chests[b] and (not low or y < low) then lowest_, low = b, y end
+            end
+        end
+        if score and score < 0.9 and lowest_ then best = lowest_ end -- nothing strong left here: further down
+        if lowest_ and low < spot.Y - 30 then goTo(openCell(lowest_)) end
+        return best
+    end
+
+    function rush.step()
+        local place = rush.place
+        if not place or place.collapse ~= collapsed or place.choice ~= chosenMine then return choose() end
+        local tool = held()
+        if not tool then return task.wait() end
+        if config(tool, "ToolType") == "Bomb" then doing = "Needs a shovel" return task.wait(0.2) end
+        power = (config(tool, "BlockDamage") or 1) + petPower() + bonus
+        if bonusKnown and (not place.known or bonus + petPower() > place.base * 1.2 + 5) then return choose() end -- the first hits show how strong you really are
+        local price, need = sandPrice(), rebirthCost()
+        local canSell = os.clock() >= soldOut
+        if place.down then
+            if spot and spot.Y <= place.top and mineAt(spot) == place.mine then
+                place.down, dive, rush.pos = false, nil, spot
+            else
+                local item = canSell and os.clock() - rush.sold > 2 and fasterDown(me.coins + me.sand * price)
+                if item then
+                    if me.coins < item.price then sellNow() end
+                    if me.coins >= item.price then buyNow(item.name) else back() end
+                    return
+                end
+                if os.clock() < nextHit or os.clock() < settle then return end
+                local b = digDown()
+                if not dive then rush.place = nil return end -- stuck: another way
+                doing = "Digging down to strong sand"
+                if b and os.clock() >= settle and inReach(b.Position) and serverSees(b.Position) then hit(tool, b) end
+                return
+            end
+        end
+        if me.coins >= need and (failed.rebirth or 0) < os.clock() then return rebirthNow() end
+        local sand = carried()
+        local rich = me.coins + sand * price
+        if canSell and rich >= need and (failed.rebirth or 0) < os.clock() then
+            if me.coins + me.sand * price >= need then sellNow() if me.coins >= need then rebirthNow() else back() end
+            else task.wait(0.03) poll() end -- the last hit is still on its way
+            return
+        end
+        local item, more = choice(rich, need, price)
+        if item and more == 0 and canSell then
+            if me.coins >= item.price then return buyNow(item.name) end
+            if me.coins + me.sand * price >= item.price then
+                sellNow()
+                if me.coins >= item.price then buyNow(item.name) else back() end
+            else task.wait(0.03) poll() end
+            return
+        end
+        if mineAt(spot) ~= place.mine then return back() end
+        if os.clock() < nextHit or os.clock() < settle then return end
+        doing = "Digging for rebirth " .. (me.rebirths + 1)
+        local b = target()
+        if b then
+            emptySince = nil
+            if os.clock() >= settle and inReach(b.Position) and serverSees(b.Position) then
+                if not chests[b] then table.insert(rush.fired, { os.clock(), math.min(left(b), power) }) end
+                hit(tool, b)
+                nextHit += 0.02 -- a hit that comes too early is lost
+                task.delay(0.08, poll)
+            end
+        else
+            emptySince = emptySince or os.clock()
+            if os.clock() - emptySince > 3 then
+                if place.hole then badHole[tostring(place.hole)] = collapsed end
+                rush.place = nil
+            end
+        end
+    end
+end)()
+
 -- One step at a time: money first, then the next hit
 local function letGo(stay) -- back to where you were before the farm took over
     if not home then return end
@@ -1110,6 +1338,8 @@ local function step()
     end
 
     if me.sand > 0 and not carrying then carrying, lastSell = true, os.clock() end
+    if home and zone.rush.active() then return zone.rush.step() end
+    if zone.rush.place then zone.rush.place, dive, shaft = nil, nil, nil end
     if rebirthing() and rebirth() then return end
     local canSell = on.sell and me.sand > 0 and os.clock() >= soldOut
     if (on.shovels or on.pets) and os.clock() - lastShop > 0.5 then
@@ -1177,7 +1407,7 @@ UI:loop(1, function()
         doing = doing, coins = short(me.coins), sand = short(me.sand), income = income and short(income) or "...",
         rubies = rubies and short(rubies) or "...", collapse = wait and clock(wait) or "-",
     })
-    counts.setMany({ rebirths = tostring(me.rebirths), worth = ("%.1fx"):format(1 + 0.5 * me.rebirths), done = tostring(rebirthsDone) })
+    counts.setMany({ rebirths = tostring(me.rebirths), worth = ("%.1fx"):format(1 + 0.5 * me.rebirths), done = tostring(rebirthsDone), each = zone.rush.each() })
     gear.setMany({ shovel = tostring(me.shovel), pet = me.pet ~= "" and tostring(me.pet) or "None", power = power > 1 and short(power) or "-" })
     local _, _, root = parts()
     local inside = 0
