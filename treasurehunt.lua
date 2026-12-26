@@ -32,7 +32,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Treasure Hunt",
     subtitle     = "Digs, sells and rebirths for you",
-    version      = "v1.18",
+    version      = "v1.19",
     glyph        = "T",
     theme        = "obsidian",
     configFolder = "TreasureHuntSimulator",
@@ -1568,7 +1568,7 @@ do
             warn.Text = "Opening lowers your frame rate. Turn on Skip Opening Animation to avoid that."
         end
     end
-    crates:addSlider("Crates at a Time", "How many it buys and opens in one go.", 1, 100, on.batch, function(v)
+    crates:addSlider("Crates at a Time", "How many it buys in one go. Crates you already have open at full speed.", 1, 100, on.batch, function(v)
         on.batch = math.clamp(math.floor(v), 1, 100)
         if warn then tell() end
     end, { step = 1, flag = "crateBatch" })
@@ -1578,7 +1578,7 @@ do
 end
 crates:addNumberBox("Keep Rubies", "Stops buying before you have fewer than this.", 0, 100000000, keep, function(v) keep = v end, { step = 100, flag = "keepRubies" })
 crates:addNumberBox("Keep Coins", "The same for crates that cost coins.", 0, 1e15, keepCoins, function(v) keepCoins = v end, { step = 1000000, flag = "keepCoins" })
-toggle(crates, "Open the Ones I Have", "Opens every crate you already own, one by one.", "openCrates")
+toggle(crates, "Open the Ones I Have", "Opens every crate you already own, up to 200 a second without the animation.", "openCrates")
 local crateInfo = crates:addStatGrid({
     { id = "rubies", label = "Rubies", value = "-" }, { id = "own", label = "Unopened crates", value = "-" }, { id = "opened", label = "Opened now", value = "0" },
 }, 3)
@@ -1764,7 +1764,15 @@ do
         if rarity < 6 then return end
         local kind = (rarity >= 7 and "Godly " or "Sacred ") .. (folder.Name == "Hats" and "hat" or "skin")
         table.insert(rareDrops, 1, { name = name, kind = kind, rarity = rarity, at = os.date("%H:%M") })
+        zone.rareCount = (zone.rareCount or 0) + 1
+        if #rareDrops > 50 then -- thousands would slow the Stats page down: the oldest Sacred goes, a Godly stays
+            for i = #rareDrops, 1, -1 do
+                if rareDrops[i].rarity < 7 then table.remove(rareDrops, i) break end
+            end
+        end
         UI:log(kind .. ": " .. name, "success")
+        if rarity < 7 and os.clock() - (zone.toldRare or -9) < 5 then return end -- they can come many a second: the log and Best Drops have them all
+        zone.toldRare = os.clock()
         if on.rareAlert then UI:notify(kind .. "!", "You got " .. name .. ".", "success", rarity >= 7 and 60 or 10) end
         if on.rareSound then
             local sound = Instance.new("Sound")
@@ -1789,7 +1797,7 @@ do
     local crateRest = 0
     -- For every crate the game plays its animation and draws its whole menu again. Both only change
     -- your own screen, so they rest while the hub opens crates, and the menu is drawn once per batch.
-    local calm = { list = {}, last = 0 }
+    local calm = { list = {}, last = 0, rate = 200 }
     do
         function calm.start() -- true when it worked
             calm.stop()
@@ -1879,8 +1887,11 @@ do
         if #opens == 0 then return end
         local before, sent_, sentNow, began, openedBefore = {}, {}, 0, os.clock(), opened
         for i, c in ipairs(opens) do before[i], sent_[i] = own_(c), 0 end
-        local gap = calm.start() and 0.025 or 0.1
-        for n = 1, on.batch do -- one by one is all the server takes, but it keeps up with forty a second
+        -- One by one is all the server takes. 200 a second goes well, at 350 it gets slow for everyone
+        local fast = calm.start()
+        local gap = fast and 1 / calm.rate or 0.1
+        local nextAt = began
+        for n = 1, fast and math.max(on.batch, math.floor(600 / #opens)) or on.batch do
             local any = false
             for i, c in ipairs(opens) do
                 if n <= before[i] and on[flag] and UI:isAlive() then
@@ -1888,19 +1899,24 @@ do
                     Events.SendOpenCrate:FireServer(c.obj)
                     sent_[i] += 1
                     sentNow += 1
-                    while os.clock() - began < sentNow * gap do task.wait() end
+                    nextAt = math.max(nextAt + gap, os.clock() - 0.05) -- after a hiccup: no burst to catch up
+                    while os.clock() < nextAt do task.wait() end
                 end
             end
             if not any then break end
         end
         calm.last = os.clock()
         if sentNow == 0 then return end
-        local took = waitFor(3, function()
+        local asked_ = os.clock()
+        local took = waitFor(5, function()
             if opened - openedBefore >= sentNow then return true end -- new ones may have come in meanwhile, so count the prizes too
             for i, c in ipairs(opens) do if own_(c) > before[i] - sent_[i] then return false end end
             return true
         end)
         calm.last = os.clock()
+        if fast then -- a slow answer means the server is busy: go easier on it
+            calm.rate = (not took or calm.last - asked_ > 1) and math.max(40, calm.rate / 2) or math.min(200, calm.rate + 20)
+        end
         if #calm.list > 0 then calm.draw() end
         if took then
             for i, c in ipairs(opens) do UI:log(("Opened %dx %s"):format(sent_[i], c.title), "success") end
@@ -2027,7 +2043,13 @@ do
     UI:loop(1, function()
         if not me then return end
         firstRebirths = firstRebirths or me.rebirths
-        while openTimes[1] and os.clock() - openTimes[1] > 180 do table.remove(openTimes, 1) end
+        local old = 0
+        while openTimes[old + 1] and os.clock() - openTimes[old + 1] > 180 do old += 1 end
+        if old > 0 then -- all at once: there can be tens of thousands
+            local size = #openTimes
+            table.move(openTimes, old + 1, size, 1)
+            for i = size, size - old + 1, -1 do openTimes[i] = nil end
+        end
         local gaps, busySec = 0, 0
         for i = 2, #openTimes do
             local gap = openTimes[i] - openTimes[i - 1]
@@ -2047,7 +2069,7 @@ do
             table.sort(list, function(a, b) if a.rarity ~= b.rarity then return a.rarity > b.rarity end return a.order < b.order end)
             local lines = {}
             for i = 1, math.min(10, #list) do lines[i] = ("%s  %s (%s)"):format(list[i].at, list[i].name, list[i].kind) end
-            if #list > 10 then table.insert(lines, ("and %d more"):format(#list - 10)) end
+            if zone.rareCount > 10 then table.insert(lines, ("and %d more"):format(zone.rareCount - 10)) end
             best.Text = table.concat(lines, "\n")
         end
         local spare = math.max(0, me.rubies - keep)
