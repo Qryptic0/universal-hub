@@ -28,7 +28,7 @@
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local shared = env._UniversalHub -- set by hub.lua, which keeps a copy of every download for when GitHub is down
 local function download(url) return shared and shared.get(url) or game:HttpGet(url, true) end
-local CoolGUI = loadstring(download("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.13/library.lua"))()
+local CoolGUI = loadstring(download("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.14/library.lua"))()
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local CollectionService = game:GetService("CollectionService")
@@ -37,7 +37,7 @@ local LocalPlayer = game:GetService("Players").LocalPlayer
 local UI = CoolGUI.new({
     title        = "Noob Incremental",
     subtitle     = "Yoki",
-    version      = "v1.3",
+    version      = "v1.4",
     glyph        = "N",
     theme        = "obsidian",
     configFolder = "NoobIncremental",
@@ -1000,16 +1000,18 @@ function snow.block() -- the closest one your shovel can dig
     local folder, rules = workspace:FindFirstChild("ClientChristmasSnow"), module("Christmas", "ChristmasSnow")
     if not (root and folder and rules) then return nil end
     local shovel, best, score = math.max(1, num("FEATURES", "CHRISTMAS_SNOW", "Shovel")), nil, nil
+    local perHit = {} -- color of a layer you can dig -> snow per hit. Worked out once, not for every block
+    for _, layer in ipairs(rules.Layers) do
+        local hex = layer.color:ToHex()
+        if layer.shovel <= shovel then perHit[hex] = math.max(perHit[hex] or 0, layer.snow / layer.hp * 1000) end
+    end
     for _, block in ipairs(folder:GetDescendants()) do
         local column = block:IsA("BasePart") and block:GetAttribute("Column")
-        if column and block.CanQuery then
-            for _, layer in ipairs(rules.Layers) do
-                if layer.color:ToHex() == block.Color:ToHex() and layer.shovel <= shovel then
-                    -- richest snow first, then the closest. The block you were digging goes on
-                    local worthIt = layer.snow / layer.hp * 1000 - (block.Position - root.Position).Magnitude / 100 + (column == snow.column and 1e4 or 0)
-                    if not score or worthIt > score then best, score = block, worthIt end
-                end
-            end
+        local good = column and block.CanQuery and perHit[block.Color:ToHex()]
+        if good then
+            -- richest snow first, then the closest. The block you were digging goes on
+            local worthIt = good - (block.Position - root.Position).Magnitude / 100 + (column == snow.column and 1e4 or 0)
+            if not score or worthIt > score then best, score = block, worthIt end
         end
     end
     return best
