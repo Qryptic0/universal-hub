@@ -9,10 +9,7 @@
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local shared = env._UniversalHub -- set by hub.lua, which keeps a copy of every download for when GitHub is down
 local function download(url) return shared and shared.get(url) or game:HttpGet(url, true) end
-local CoolGUI = loadstring(download("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.13/library.lua"))()
-local DEFAULT_HUB = "https://raw.githubusercontent.com/Qryptic0/yoki/main/universal.lua"
-local HUB_URL = "https://raw.githubusercontent.com/Qryptic0/yoki/main/hub.lua"
-local HOP_URL = "https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.13/addons/serverhop.lua"
+local CoolGUI = loadstring(download("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.14/library.lua"))()
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -566,12 +563,13 @@ end
 local UI = CoolGUI.new({
     title        = "RoWorld",
     subtitle     = "Plays the map for you",
-    version      = "v1.2",
+    version      = "v1.3",
     glyph        = "R",
     theme        = "obsidian",
     configFolder = "RoWorld",
     toggleKey    = Enum.KeyCode.RightShift,
 })
+local kit = loadstring(download("https://raw.githubusercontent.com/Qryptic0/yoki/main/kit.lua"))()(UI)
 local catMain, catWorld, catMisc = UI:addCategory("Main"), UI:addCategory("World"), UI:addCategory("Misc")
 local tabAuto = UI:addTab("Autopilot", catMain, { icon = "play" })
 local tabMatch = UI:addTab("Match", catMain, { icon = "chart" })
@@ -655,24 +653,24 @@ pilot:addDropdown("Style", "Careful keeps more troops home. Aggressive attacks s
 pilot:addSlider("Time Between Orders", "Slower looks more like a person.", 1, 10, pace, function(v) pace = v end, { step = 0.5, suffix = " s", flag = "pace" })
 
 local parts = tabAuto:addGroup("What It May Do", true)
-local function part(title, desc, key) parts:addToggle(title, desc, opt[key], function(v) opt[key] = v end, key) end
+local function part(title, desc, key) return parts:addToggle(title, desc, opt[key], function(v) opt[key] = v end, key) end
 part("Pick a Start", "Finds open land away from others, near water.", "start")
 part("Take Empty Land", "While there is any next to you.", "expand")
 part("Attack", "The neighbor that is easiest to beat. Never allies or teammates.", "war")
 part("Attack Real Players", "Off: only nations and tribes, also for boats and missiles.", "players")
 part("Hit Back", "Answers attacks on you and calls off hopeless ones.", "defend")
 part("Send Boats", "Lands on other coasts when nothing nearby is worth it.", "boats")
-part("Build", "Cities first, then ports and factories.", "build")
-part("Defense Posts", "Where a stronger neighbor touches your land.", "posts")
-part("Launch Missiles", "Bombs your biggest rival with gold you have left over. Never where allies would be hit.", "missiles")
-part("Missile Defense", "Protects your cities once someone else has a silo.", "shield")
+UI:foldUnder(part("Build", "Cities first, then ports and factories.", "build"),
+    part("Defense Posts", "Where a stronger neighbor touches your land.", "posts"),
+    part("Missile Defense", "Protects your cities once someone else has a silo.", "shield"))
+part("Launch Missiles", "Bombs your biggest rival with gold you have left over. Never where allies would be hit. Needs Build for its silos.", "missiles")
 part("Warships", "A few near your ports, to guard trade and stop landings.", "warships")
 part("Reinforcements", "If you own them in the game's shop.", "reinforce")
 
 -- === ALLIANCES ===
 local friends = tabFriends:addGroup("Alliances", true)
-friends:addToggle("Accept and Renew", "Always leaves someone you can still attack.", true, function(v) opt.friends = v end, "friends")
-friends:addToggle("Ask Strong Neighbors", "So they fight someone else.", true, function(v) opt.askAllies = v end, "askAllies")
+UI:foldUnder(friends:addToggle("Accept and Renew", "Always leaves someone you can still attack.", true, function(v) opt.friends = v end, "friends"),
+    friends:addToggle("Ask Strong Neighbors", "So they fight someone else.", true, function(v) opt.askAllies = v end, "askAllies"))
 friends:addToggle("Leave When Stuck", "Breaks an alliance with a weak nation if only allies are around you. Marks you as a traitor for 30 seconds. Never done to players.", false, function(v) opt.breakAllies = v end, "breakAllies")
 friends:addLabel("These work while Play for Me is on.")
 
@@ -831,45 +829,10 @@ UI:loop(1, function()
 end)
 
 -- === TOOLS ===
-local tools = tabTools:addGroup("Tools", true)
-local antiAfk = true
-tools:addToggle("Anti-AFK", "Neither Roblox nor the match counts you as away.", true, function(v) antiAfk = v end, "antiAfk")
-UI:track(LocalPlayer.Idled:Connect(function()
-    if not antiAfk then return end
-    local vu = game:GetService("VirtualUser")
-    vu:CaptureController()
-    vu:ClickButton2(Vector2.new())
-end))
+kit.tools(tabTools:addGroup("Tools", true), { afk = "Neither Roblox nor the match counts you as away." })
 UI:loop(20, function() -- the same sign of life the game sends when you move the mouse
     local _, _, s = playing()
-    if antiAfk and s and s.mode == 2 then s:note_activity() end
-end)
-local reload = false
-tools:addToggle("Start Again After a Hop", "Turn on if this hub is not in your executor's AutoExec folder.", false, function(v) reload = v end, "reload")
-local function travel(how, opts)
-    local ok, src = pcall(function() return game:HttpGet(HOP_URL) end)
-    local fn = ok and loadstring(src)
-    if not fn then return UI:notify("Could not hop", "The hop helper did not download. Try again.", "danger") end
-    opts.autoExecUrl = reload and HUB_URL or nil
-    UI:notify("Leaving", how == "rejoin" and "Joining this server again..." or "Looking for a server...", "info")
-    local went, why = fn()[how](opts)
-    if not went then UI:notify("Could not hop", tostring(why), "danger") end
-end
-tools:addButtonRow("Join Another Server", "Quiet has the fewest players.", {
-    { text = "Quiet", style = "accent", callback = function() travel("hop", { sort = "smallest" }) end },
-    { text = "Random", callback = function() travel("hop", { sort = "random" }) end },
-})
-tools:addButton("Join This Server Again", "Fixes most stuck games.", "Rejoin", function() travel("rejoin", {}) end)
-tools:addButton("Default Hub", "Opens next to this one: auto-rejoin, FPS limit, Record Actions and Copy Prompt.", "Open", function()
-    if shared then
-        local opened, why = shared.openDefault()
-        if not opened then UI:notify("Could not open", "The default hub " .. why, "danger") end
-        return
-    end
-    local ok, src = pcall(function() return game:HttpGet(DEFAULT_HUB, true) end)
-    local fn = ok and loadstring(src, "=Yoki")
-    if not fn then return UI:notify("Could not open", "The default hub did not download. Try again.", "danger") end
-    fn()
+    if kit.on.antiAfk and s and s.mode == 2 then s:note_activity() end
 end)
 
 UI:onUnload(function() on, nextOn = false, false end)
