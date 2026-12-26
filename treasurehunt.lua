@@ -21,10 +21,7 @@
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local shared = env._UniversalHub -- set by hub.lua, which keeps a copy of every download for when GitHub is down
 local function download(url) return shared and shared.get(url) or game:HttpGet(url, true) end
-local CoolGUI = loadstring(download("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.13/library.lua"))()
-local HUB_URL = "https://raw.githubusercontent.com/Qryptic0/yoki/main/hub.lua"
-local DEFAULT_HUB = "https://raw.githubusercontent.com/Qryptic0/yoki/main/universal.lua"
-local HOP_URL = "https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.13/addons/serverhop.lua"
+local CoolGUI = loadstring(download("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.14/library.lua"))()
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -35,12 +32,13 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Treasure Hunt",
     subtitle     = "Digs, sells and rebirths for you",
-    version      = "v1.12",
+    version      = "v1.13",
     glyph        = "T",
     theme        = "obsidian",
     configFolder = "TreasureHuntSimulator",
     toggleKey    = Enum.KeyCode.RightShift,
 })
+local kit = loadstring(download("https://raw.githubusercontent.com/Qryptic0/yoki/main/kit.lua"))()(UI)
 local catMain, catWorld, catMisc = UI:addCategory("Main"), UI:addCategory("World"), UI:addCategory("Misc")
 local tabFarm = UI:addTab("Farm", catMain, { icon = "coin" })
 local tabSpend = UI:addTab("Rebirth and Shop", catMain, { icon = "chart" })
@@ -182,6 +180,7 @@ end
 -- Which places are known: a block is there, or it was dug out. The game names both after their position.
 local known, gone, chests = {}, {}, {}
 local sent = {} -- the blocks the farm has hit. Not a weak table: Roblox drops objects from those while they still exist
+local around = {} -- block -> names of the places that breaking it uncovers
 local chestsOpened = 0
 local function placeOf(name) -- "12, -8.5, 30" back to a position
     local x, y, z = name:match("^(.-), (.-), (.-)$")
@@ -202,7 +201,7 @@ if ready then
     end))
     UI:track(Sand.ChildRemoved:Connect(function(b)
         if chests[b] and sent[b] then chestsOpened += 1 end
-        chests[b], sent[b] = nil, nil
+        chests[b], sent[b], around[b] = nil, nil, nil
         if not gone[b.Name] then known[b.Name] = nil end
     end))
     UI:track(Gone.ChildAdded:Connect(function(v) known[v.Name], gone[v.Name] = true, placeOf(v.Name) end))
@@ -297,7 +296,6 @@ local function goTo(pos)
 end
 
 local SIDES = { Vector3.new(0, 6, 0), Vector3.new(6, 0, 0), Vector3.new(-6, 0, 0), Vector3.new(0, 0, 6), Vector3.new(0, 0, -6), Vector3.new(0, -6, 0), Vector3.new(0, -12, 0) }
-local around = setmetatable({}, { __mode = "k" }) -- names of the places that breaking a block uncovers
 local function neighbors(b)
     local list = around[b]
     if not list then
@@ -430,17 +428,17 @@ local numbers = now:addStatGrid({
 }, 3)
 
 local digging = tabFarm:addGroup("Dig and Sell", true)
-toggle(digging, "Auto Dig", "Digs the sand that fills your backpack fastest, at the bottom of the mine.", "dig")
-toggle(digging, "Dig Deeper", "Makes its own way down, because deep sand gives more per hit.", "deeper", true)
-toggle(digging, "Chests First", "Takes chests in reach before sand. With Auto Rebirth on, only the quick ones.", "chestsFirst", true)
+UI:foldUnder(toggle(digging, "Auto Dig", "Digs the sand that fills your backpack fastest, at the bottom of the mine.", "dig"),
+    toggle(digging, "Dig Deeper", "Makes its own way down, because deep sand gives more per hit.", "deeper", true),
+    toggle(digging, "Chests First", "Takes chests in reach before sand. With Auto Rebirth on, only the quick ones.", "chestsFirst", true))
 local AUTO = "Best for you"
 local names, chosenMine = { AUTO }, AUTO
 for _, m in ipairs(MINES) do table.insert(names, m.name) end
 digging:addDropdown("Mine", "Where to dig. It always sells at the hut that pays you most.", names, 1, function(v) chosenMine = v end, "mine")
-toggle(digging, "Auto Sell", "Goes to the sell hut and straight back. Also works while you dig by hand.", "sell")
 local sellEvery = 30
-digging:addSlider("Sell Every", "Sooner when your backpack is full or a rebirth is ready.", 5, 300, sellEvery, function(v) sellEvery = v end,
-    { step = 5, suffix = " s", flag = "sellEvery" })
+UI:foldUnder(toggle(digging, "Auto Sell", "Goes to the sell hut and straight back. Also works while you dig by hand.", "sell"),
+    digging:addSlider("Sell Every", "Sooner when your backpack is full or a rebirth is ready.", 5, 300, sellEvery, function(v) sellEvery = v end,
+        { step = 5, suffix = " s", flag = "sellEvery" }))
 
 local deepest, depthMine = 0, AUTO
 local plunge = tabFarm:addGroup("Depth Digger", true)
@@ -452,8 +450,8 @@ local depthInfo = plunge:addStatGrid({
 
 local hunt = tabFarm:addGroup("Chests and Rubies", true)
 toggle(hunt, "Best Rubies", "Dives to where the rich chests are and stays there. Picks the mine and depth itself.", "bestRubies")
-toggle(hunt, "Auto Chest", "Goes to every chest in the area below. Best Rubies goes before this.", "autoChest")
-toggle(hunt, "Dig for Hidden Chests", "Digs out the sand in the area to find buried chests. The game hides them until then.", "findMore", true)
+UI:foldUnder(toggle(hunt, "Auto Chest", "Goes to every chest in the area below. Best Rubies goes before this.", "autoChest"),
+    toggle(hunt, "Dig for Hidden Chests", "Digs out the sand in the area to find buried chests. The game hides them until then.", "findMore", true))
 local longest = 60
 hunt:addSlider("Longest Chest", "Skips chests that take longer than this to open.", 2, 180, longest, function(v) longest = v end,
     { step = 1, suffix = " s", flag = "longest" })
@@ -1319,7 +1317,7 @@ do
         local kind = (rarity >= 7 and "Godly " or "Sacred ") .. (folder.Name == "Hats" and "hat" or "skin")
         table.insert(rareDrops, 1, { name = name, kind = kind, rarity = rarity, at = os.date("%H:%M") })
         UI:log(kind .. ": " .. name, "success")
-    if on.rareAlert then UI:notify(kind .. "!", "You got " .. name .. ".", "success", rarity >= 7 and 60 or 10) end
+        if on.rareAlert then UI:notify(kind .. "!", "You got " .. name .. ".", "success", rarity >= 7 and 60 or 10) end
         if on.rareSound then
             local sound = Instance.new("Sound")
             sound.SoundId, sound.Volume = "rbxasset://sounds/electronicpingshort.wav", 1
@@ -1569,10 +1567,10 @@ local tags, holder = {}, nil
 local function clearTags()
     for b, t in pairs(tags) do t.board:Destroy() tags[b] = nil end
 end
-toggle(seeing, "Show Chests", "Name, rubies and distance of every chest that is uncovered.", "seeChests", false, function(v) if not v then clearTags() end end)
 local leastRubies, seeRange = 0, 1500
-seeing:addSlider("From This Many Rubies", "Raise it to see only the valuable ones.", 0, 1000, leastRubies, function(v) leastRubies = v end, { step = 10, flag = "leastRubies" })
-seeing:addSlider("Range", "Hides chests farther away.", 100, 5000, seeRange, function(v) seeRange = v end, { step = 100, suffix = " studs", flag = "seeRange" })
+UI:foldUnder(toggle(seeing, "Show Chests", "Name, rubies and distance of every chest that is uncovered.", "seeChests", false, function(v) if not v then clearTags() end end),
+    seeing:addSlider("From This Many Rubies", "Raise it to see only the valuable ones.", 0, 1000, leastRubies, function(v) leastRubies = v end, { step = 10, flag = "leastRubies" }),
+    seeing:addSlider("Range", "Hides chests farther away.", 100, 5000, seeRange, function(v) seeRange = v end, { step = 100, suffix = " studs", flag = "seeRange" }))
 local seen = seeing:addStatGrid({ { id = "all", label = "Uncovered chests", value = "-" }, { id = "rubies", label = "Their rubies", value = "-" } }, 2)
 local function tag(b)
     if not holder then
@@ -1690,14 +1688,13 @@ local function normalSpeed()
     if hum and hum == speedHum and gameSpeed and hum.WalkSpeed == speed then hum.WalkSpeed = gameSpeed end
     gameSpeed, speedHum = nil, nil
 end
-walk:addToggle("Walk Speed", "Keeps your speed at the number below.", false, function(v)
+UI:foldUnder(walk:addToggle("Walk Speed", "Keeps your speed at the number you pick.", false, function(v)
     if not v then normalSpeed() end
     speedOn = v
-end, "speedOn")
-walk:addSlider("Speed", "Normal is 16, or 32 with the Sprint pass.", 16, 200, speed, function(v)
+end, "speedOn"), walk:addSlider("Speed", "Normal is 16, or 32 with the Sprint pass.", 16, 200, speed, function(v)
     if speedHum and speedHum.WalkSpeed == speed then speedHum.WalkSpeed = v end
     speed = v
-end, { flag = "speed", typeMax = 300 })
+end, { flag = "speed", typeMax = 300 }))
 UI:track(RunService.Heartbeat:Connect(function()
     if not speedOn then return end
     local _, hum = parts()
@@ -1745,11 +1742,10 @@ local function flyDirection(facing, hum)
     local dir = look * ahead + right * side + Vector3.yAxis * up
     return dir.Magnitude > 1 and dir.Unit or dir
 end
-air:addToggle("Fly", "WASD to steer, Space or E up, Ctrl or Q down. Waits while the farm runs.", false, function(v)
+UI:foldUnder(air:addToggle("Fly", "WASD to steer, Space or E up, Ctrl or Q down. Waits while the farm runs.", false, function(v)
     flyOn = v
     if not v then stopFlying() end
-end, "fly")
-air:addSlider("Fly Speed", "Studs per second.", 10, 400, flySpeed, function(v) flySpeed = v end, { flag = "flySpeed" })
+end, "fly"), air:addSlider("Fly Speed", "Studs per second.", 10, 400, flySpeed, function(v) flySpeed = v end, { flag = "flySpeed" }))
 UI:track(RunService.RenderStepped:Connect(function()
     if not flyOn or spot then return stopFlying() end
     local _, hum, root = parts()
@@ -1771,8 +1767,8 @@ end)
     local Lighting = game:GetService("Lighting")
     local look = tabTools:addGroup("Looks", true)
     local much = 60
-    toggle(look, "Dark Mode", "Makes the game world night. Only on your screen.", "darkMode")
-    look:addSlider("Darkness", "Lower it if you can't see the sand.", 10, 100, much, function(v) much = v end, { step = 5, suffix = "%", flag = "darkness" })
+    UI:foldUnder(toggle(look, "Dark Mode", "Makes the game world night. Only on your screen.", "darkMode"),
+        look:addSlider("Darkness", "Lower it if you can't see the sand.", 10, 100, much, function(v) much = v end, { step = 5, suffix = "%", flag = "darkness" }))
 
     local function dark() -- what the world looks like at this darkness
         local light = 1 - much / 100
@@ -1945,43 +1941,7 @@ end)()
 end)()
 
 -- === TOOLS ===
-;(function()
-    local tools = tabTools:addGroup("Tools", true)
-    local reload = false
-    toggle(tools, "Anti-AFK", "Roblox disconnects you after 20 minutes without a key press. This stops that.", "antiAfk", true)
-    UI:track(LocalPlayer.Idled:Connect(function()
-        if not on.antiAfk then return end
-        local vu = game:GetService("VirtualUser")
-        vu:CaptureController()
-        vu:ClickButton2(Vector2.new())
-    end))
-    tools:addToggle("Start Again After a Hop", "Turn on if this hub is not in your executor's AutoExec folder.", false, function(v) reload = v end, "reload")
-    local function travel(how, opts)
-        local ok, src = pcall(download, HOP_URL)
-        local fn = ok and loadstring(src)
-        if not fn then return UI:notify("Could not hop", "The hop helper did not download. Try again.", "danger") end
-        opts.autoExecUrl = reload and HUB_URL or nil
-        UI:notify("Leaving", how == "rejoin" and "Joining this server again..." or "Looking for a server...", "info")
-        local went, why = fn()[how](opts)
-        if not went then UI:notify("Could not hop", tostring(why), "danger") end
-    end
-    tools:addButtonRow("Join Another Server", "Quiet has the fewest players, so more sand and chests for you.", {
-        { text = "Quiet", style = "accent", callback = function() travel("hop", { sort = "smallest" }) end },
-        { text = "Random", callback = function() travel("hop", { sort = "random" }) end },
-    })
-    tools:addButton("Join This Server Again", "Fixes most stuck games.", "Rejoin", function() travel("rejoin", {}) end)
-    tools:addButton("Default Hub", "Opens next to this one: auto-rejoin, staff alerts, FPS limit and more.", "Open", function()
-        if shared then
-            local went, why = shared.openDefault()
-            if not went then UI:notify("Could not open", "The default hub " .. why, "danger") end
-            return
-        end
-        local ok, src = pcall(function() return game:HttpGet(DEFAULT_HUB, true) end)
-        local fn = ok and loadstring(src, "=Yoki")
-        if not fn then return UI:notify("Could not open", "The default hub did not download. Try again.", "danger") end
-        fn()
-    end)
-end)()
+kit.tools(tabTools:addGroup("Tools", true))
 
 tabSettings:addSettingsPreset()
 UI:applyAutoLoad()
