@@ -21,10 +21,7 @@
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local shared = env._UniversalHub -- set by hub.lua, which keeps a copy of every download for when GitHub is down
 local function download(url) return shared and shared.get(url) or game:HttpGet(url, true) end
-local CoolGUI = loadstring(download("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.13/library.lua"))()
-local DEFAULT_HUB = "https://raw.githubusercontent.com/Qryptic0/yoki/main/universal.lua"
-local HUB_URL = "https://raw.githubusercontent.com/Qryptic0/yoki/main/hub.lua"
-local HOP_URL = "https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.13/addons/serverhop.lua"
+local CoolGUI = loadstring(download("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.14/library.lua"))()
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -53,12 +50,13 @@ end
 local UI = CoolGUI.new({
     title        = "GloryBound",
     subtitle     = "Training and combat",
-    version      = "v1.11",
+    version      = "v1.12",
     glyph        = "G",
     theme        = "obsidian",
     configFolder = "GloryBound",
     toggleKey    = Enum.KeyCode.RightShift,
 })
+local kit = loadstring(download("https://raw.githubusercontent.com/Qryptic0/yoki/main/kit.lua"))()(UI)
 local catMain, catWorld, catMisc = UI:addCategory("Main"), UI:addCategory("World"), UI:addCategory("Misc")
 local tabTrain = UI:addTab("Training", catMain, { icon = "dumbbell" })
 local tabFight = UI:addTab("Combat", catMain, { icon = "swords" })
@@ -173,13 +171,13 @@ local function stopWalking()
     local _, hum, root = body()
     if hum then hum:MoveTo(root.Position) end
 end
-toggle(lift, "Auto Train", "Goes to a free barbell in the lobby and pushes as fast as the server counts.", "train", false, function(v)
-    if v then return end
-    if doing == "Walking to a barbell" then stopWalking() end
-    doing = "Off"
-end)
-toggle(lift, "Walk There by Itself", "Off: it only pushes once you are at a barbell yourself.", "walkThere", true)
-toggle(lift, "Boosted Barbells First", "They give 1.5x, if you have unlocked them.", "boosted", true)
+UI:foldUnder(toggle(lift, "Auto Train", "Goes to a free barbell in the lobby and pushes as fast as the server counts.", "train", false, function(v)
+        if v then return end
+        if doing == "Walking to a barbell" then stopWalking() end
+        doing = "Off"
+    end),
+    toggle(lift, "Walk There by Itself", "Off: it only pushes once you are at a barbell yourself.", "walkThere", true),
+    toggle(lift, "Boosted Barbells First", "They give 1.5x, if you have unlocked them.", "boosted", true))
 local function atBarbell()
     local name = mine("Training")
     return type(name) == "string" and name ~= "" and name or nil
@@ -188,7 +186,7 @@ local rush = tabTrain:addGroup("Adrenaline", true)
 local rushInfo = rush:addStatGrid({ { id = "now", label = "Boost", value = "-" }, { id = "caught", label = "Caught", value = "0" } }, 2)
 local react = 0.6
 local rushToggle = toggle(rush, "Auto Adrenaline", "Catches the x2 and x3 stamps that pop up while you train, also when you push yourself.", "adrenaline")
-rush:addSlider("Catch After", "For x2. The x3 is always caught when its ring closes.", 0.3, 1.5, react, function(v) react = v end, { step = 0.1, suffix = " s", flag = "react" })
+UI:foldUnder(rushToggle, rush:addSlider("Catch After", "For x2. The x3 is always caught when its ring closes.", 0.3, 1.5, react, function(v) react = v end, { step = 0.1, suffix = " s", flag = "react" }))
 rush:addLabel("The game writes down players whose timing is the same every time, and this hub does not hide that. Catching some yourself is the safest.")
 local canCatch = type(Adrenaline._st) == "function" and type(Adrenaline.tap) == "function"
 if not canCatch then rushToggle.setEnabled(false) end
@@ -441,15 +439,15 @@ end
 local archer = tabFight:addGroup("Auto Archer", true)
 local archerInfo = archer:addStatGrid({ { id = "doing", label = "Doing", value = "Off" }, { id = "boon", label = "Last boon", value = "-" } }, 2)
 local keepAway, legs = 30, nil
-toggle(archer, "Auto Archer", "Fights for you with a bow: keeps its distance, aims, shoots, dodges and uses your blessing. Walk yourself and it lets you.", "archer")
-archer:addSlider("Keep Distance", "How far it tries to stay from its target.", 15, 60, keepAway, function(v) keepAway = v end, { suffix = " studs", flag = "keepAway" })
-toggle(archer, "Circle Around Swarms", "With five or more beasts near you it runs wide circles through the arena, so they end up behind you instead of around you.", "swarm", true)
-toggle(archer, "Boss Tactics", "Against bosses it shoots fast instead of drawing the bow when your boons work per hit, and stands 38 studs away when you have Orion's Reach.", "bossy", true)
-toggle(archer, "Leave Danger Zones", "Walks out of the marked spots on the ground before they go off, arrow storms and the burning edge too. Dashes when walking is too slow, and breaks free from vines.", "zones", true)
-toggle(archer, "Do Wave Tasks", "Stays in the emperor's eye, pushes the chariot, grabs coin purses, and shoots thieves, rivals and marked enemies first.", "quests", true)
-toggle(archer, "Charged Shots", "Draws the bow fully when the target is far or two stand in a line. Quick shots up close.", "charge", true)
-toggle(archer, "Pick Boons", "Takes the best boon for a bow when the cards come up. You have 2 seconds to choose yourself.", "boons", true)
-toggle(archer, "Against Players Too", "Off: it waits in PvP. The game looks for players who are not really playing there, and others can report you.", "archerPvp")
+UI:foldUnder(toggle(archer, "Auto Archer", "Fights for you with a bow: keeps its distance, aims, shoots, dodges and uses your blessing. Walk yourself and it lets you.", "archer"),
+    archer:addSlider("Keep Distance", "How far it tries to stay from its target.", 15, 60, keepAway, function(v) keepAway = v end, { suffix = " studs", flag = "keepAway" }),
+    toggle(archer, "Circle Around Swarms", "With five or more beasts near you it runs wide circles through the arena, so they end up behind you instead of around you.", "swarm", true),
+    toggle(archer, "Boss Tactics", "Against bosses it shoots fast instead of drawing the bow when your boons work per hit, and stands 38 studs away when you have Orion's Reach.", "bossy", true),
+    toggle(archer, "Leave Danger Zones", "Walks out of the marked spots on the ground before they go off, arrow storms and the burning edge too. Dashes when walking is too slow, and breaks free from vines.", "zones", true),
+    toggle(archer, "Do Wave Tasks", "Stays in the emperor's eye, pushes the chariot, grabs coin purses, and shoots thieves, rivals and marked enemies first.", "quests", true),
+    toggle(archer, "Charged Shots", "Draws the bow fully when the target is far or two stand in a line. Quick shots up close.", "charge", true),
+    toggle(archer, "Pick Boons", "Takes the best boon for a bow when the cards come up. You have 2 seconds to choose yourself.", "boons", true),
+    toggle(archer, "Against Players Too", "Off: it waits in PvP. The game looks for players who are not really playing there, and others can report you.", "archerPvp"))
 local runs = tabFight:addGroup("Keep Playing", true)
 local runInfo = runs:addStatGrid({ { id = "doing", label = "Doing", value = "Off" }, { id = "runs", label = "Runs ended", value = "0" }, { id = "best", label = "Best round", value = "-" }, { id = "last", label = "Last run", value = "-" } }, 2)
 local playAgain
@@ -474,17 +472,17 @@ toggle(targetGroup, "Players Only", "Ignores beasts and training dummies.", "pla
 
 local offence = tabFight:addGroup("Attack", true)
 toggle(offence, "Auto Attack", "Hits when an enemy is in reach of your weapon and in front of you. You still move yourself.", "attack")
-toggle(offence, "Aim Lock", "Turns your camera and body to your target. Leads the shot with a bow.", "aim")
-offence:addSlider("Aim Speed", "Lower turns more slowly.", 2, 40, aimSpeed, function(v) aimSpeed = v end, { flag = "aimSpeed" })
-toggle(offence, "Auto Blessing", "Uses your blessing when it is ready and your target is close.", "spell")
-offence:addSlider("Blessing Within", nil, 4, 60, spellRange, function(v) spellRange = v end, { suffix = " studs", flag = "spellRange" })
+UI:foldUnder(toggle(offence, "Aim Lock", "Turns your camera and body to your target. Leads the shot with a bow.", "aim"),
+    offence:addSlider("Aim Speed", "Lower turns more slowly.", 2, 40, aimSpeed, function(v) aimSpeed = v end, { flag = "aimSpeed" }))
+UI:foldUnder(toggle(offence, "Auto Blessing", "Uses your blessing when it is ready and your target is close.", "spell"),
+    offence:addSlider("Blessing Within", nil, 4, 60, spellRange, function(v) spellRange = v end, { suffix = " studs", flag = "spellRange" }))
 
 local defence = tabFight:addGroup("Defend", true)
-toggle(defence, "Auto Block", "Raises your guard when a hit is coming at you, then lowers it. Your class needs to be able to block or deflect.", "block")
-defence:addSlider("Keep It Up For", "After the hit should have landed. Raise this if your ping is high.", 0.05, 0.6, guardExtra, function(v) guardExtra = v end,
-    { step = 0.05, suffix = " s", flag = "guardExtra" })
-toggle(defence, "Auto Dodge", "Dashes to the side just before a hit lands.", "dodge")
-defence:addDropdown("Dodge", nil, { "Only heavy hits", "Every hit" }, 1, function(v) dodgeAll = v == "Every hit" end, "dodgeWhat")
+UI:foldUnder(toggle(defence, "Auto Block", "Raises your guard when a hit is coming at you, then lowers it. Your class needs to be able to block or deflect.", "block"),
+    defence:addSlider("Keep It Up For", "After the hit should have landed. Raise this if your ping is high.", 0.05, 0.6, guardExtra, function(v) guardExtra = v end,
+        { step = 0.05, suffix = " s", flag = "guardExtra" }))
+UI:foldUnder(toggle(defence, "Auto Dodge", "Dashes to the side just before a hit lands.", "dodge"),
+    defence:addDropdown("Dodge", nil, { "Only heavy hits", "Every hit" }, 1, function(v) dodgeAll = v == "Every hit" end, "dodgeWhat"))
 defence:addLabel("Blocks and dodges use your normal cooldowns. The game keeps count of perfect parries, so someone who blocks everything stands out.")
 
 local fight = { foes = {}, target = nil, ready = false, kit = nil, reach = 8, arc = 60, ranged = false, shot = 170 }
@@ -621,7 +619,7 @@ local function moveInfo(id)
     end
     return moveCache[id] or nil
 end
-local windups = setmetatable({}, { __mode = "k" }) -- beast -> its current hit, and whether it was a long one
+local windups = {} -- beast -> its current hit, and whether it was a long one
 local function incoming(root) -- the next hit that will reach you: when, how heavy, from where
     local now, best = workspace:GetServerTimeNow(), nil
     local function add(at, heavy, foe, late)
@@ -1140,6 +1138,7 @@ UI:loop(0.5, function()
 end)
 
 UI:loop(0.2, function()
+    for beast in pairs(windups) do if not beast.Parent then windups[beast] = nil end end
     local foe = fight.target
     local _, _, root = body()
     if not (foe and root and foe.root.Parent) then
@@ -1228,15 +1227,14 @@ local function normalSpeed()
     if hum and hum == speedHum and gameSpeed and hum.WalkSpeed == speed then hum.WalkSpeed = gameSpeed end
     gameSpeed, speedHum = nil, nil
 end
-walk:addToggle("Walk Speed", "Gets you around the lobby faster. Waits while you are in a match.", false, function(v)
+UI:foldUnder(walk:addToggle("Walk Speed", "Gets you around the lobby faster. Waits while you are in a match.", false, function(v)
     if not v then normalSpeed() end
     speedOn = v
     if v then plan.tellWaiting("Walk Speed") end
-end, "speedOn")
-walk:addSlider("Speed", "Normal is 16.", 16, 100, speed, function(v)
+end, "speedOn"), walk:addSlider("Speed", "Normal is 16.", 16, 100, speed, function(v)
     if speedHum and speedHum.WalkSpeed == speed then speedHum.WalkSpeed = v end
     speed = v
-end, { flag = "speed", typeMax = 250 })
+end, { flag = "speed", typeMax = 250 }))
 UI:track(RunService.Heartbeat:Connect(function()
     if not speedOn then return end
     if not moveAllowed() then return normalSpeed() end
@@ -1284,11 +1282,10 @@ local function flyDirection(facing, hum)
     local dir = look * ahead + right * side + Vector3.yAxis * up
     return dir.Magnitude > 1 and dir.Unit or dir
 end
-air:addToggle("Fly", "WASD to steer, Space or E up, Ctrl or Q down. Waits while you are in a match.", false, function(on)
+UI:foldUnder(air:addToggle("Fly", "WASD to steer, Space or E up, Ctrl or Q down. Waits while you are in a match.", false, function(on)
     flyOn = on
     if on then plan.tellWaiting("Fly") else stopFlying() end
-end, "fly")
-air:addSlider("Fly Speed", "Studs per second. Walking is 16.", 10, 150, flySpeed, function(v) flySpeed = v end, { flag = "flySpeed", typeMax = 400 })
+end, "fly"), air:addSlider("Fly Speed", "Studs per second. Walking is 16.", 10, 150, flySpeed, function(v) flySpeed = v end, { flag = "flySpeed", typeMax = 400 }))
 UI:track(RunService.RenderStepped:Connect(function()
     if not flyOn or not moveAllowed() then return stopFlying() end
     local _, hum, root = body()
@@ -1305,41 +1302,7 @@ local rules = tabMove:addGroup("In Matches", true)
 toggle(rules, "Speed and Fly in Matches Too", "Not a good idea: the server watches how players move there, and others can report you.", "moveInMatch")
 
 -- === TOOLS ===
-local tools = tabTools:addGroup("Tools", true)
-local antiAfk, reload = true, false
-tools:addToggle("Anti-AFK", "Roblox won't kick you for standing still, for example at a barbell.", true, function(v) antiAfk = v end, "antiAfk")
-UI:track(LocalPlayer.Idled:Connect(function()
-    if not antiAfk then return end
-    local vu = game:GetService("VirtualUser")
-    vu:CaptureController()
-    vu:ClickButton2(Vector2.new())
-end))
-tools:addToggle("Start Again After a Hop", "Turn on if this hub is not in your executor's AutoExec folder.", false, function(v) reload = v end, "reload")
-local function travel(how, opts)
-    local ok, src = pcall(download, HOP_URL)
-    local fn = ok and loadstring(src)
-    if not fn then return UI:notify("Could not hop", "The hop helper did not download. Try again.", "danger") end
-    opts.autoExecUrl = reload and HUB_URL or nil
-    UI:notify("Leaving", how == "rejoin" and "Joining this server again..." or "Looking for a server...", "info")
-    local went, why = fn()[how](opts)
-    if not went then UI:notify("Could not hop", tostring(why), "danger") end
-end
-tools:addButtonRow("Join Another Server", "Quiet has the fewest players.", {
-    { text = "Quiet", style = "accent", callback = function() travel("hop", { sort = "smallest" }) end },
-    { text = "Random", callback = function() travel("hop", { sort = "random" }) end },
-})
-tools:addButton("Join This Server Again", "Fixes most stuck games.", "Rejoin", function() travel("rejoin", {}) end)
-tools:addButton("Default Hub", "Opens next to this one: auto-rejoin, staff alerts, FPS limit and more.", "Open", function()
-    if shared then
-        local opened, why = shared.openDefault()
-        if not opened then UI:notify("Could not open", "The default hub " .. why, "danger") end
-        return
-    end
-    local ok, src = pcall(function() return game:HttpGet(DEFAULT_HUB, true) end)
-    local fn = ok and loadstring(src, "=Yoki")
-    if not fn then return UI:notify("Could not open", "The default hub did not download. Try again.", "danger") end
-    fn()
-end)
+kit.tools(tabTools:addGroup("Tools", true), { afk = "Roblox won't kick you for standing still, for example at a barbell." })
 
 -- === KEEP PLAYING ===
 do
