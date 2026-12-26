@@ -8,7 +8,7 @@
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local RAW = "https://raw.githubusercontent.com/Qryptic0/"
 local HUB_URL, DEFAULT_URL = RAW .. "yoki/main/hub.lua", RAW .. "yoki/main/universal.lua"
-local HOP_URL = RAW .. "cool-gui/refs/tags/v3.13/addons/serverhop.lua"
+local HOP_URL = RAW .. "cool-gui/refs/tags/v3.14/addons/serverhop.lua"
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -45,10 +45,21 @@ return function(UI)
     -- === SWITCHES ===
     -- Changes properties while a switch is on and puts the old values back: o.set(obj, "WalkSpeed", 50), o.restore()
     function kit.override()
-        local old, o = {}, {}
+        local old, o, count, limit = {}, {}, 0, 500
+        local function forgetGone() -- bodies you had before you respawned
+            count = 0
+            for obj in pairs(old) do
+                if (obj:IsA("BasePart") or obj:IsA("Humanoid")) and not obj:IsDescendantOf(game) then old[obj] = nil else count += 1 end
+            end
+            limit = math.max(500, count * 2)
+        end
         function o.set(obj, prop, value)
             if obj[prop] == value then return end
-            old[obj] = old[obj] or {}
+            if not old[obj] then
+                if count >= limit then forgetGone() end
+                old[obj] = {}
+                count += 1
+            end
             if old[obj][prop] == nil then old[obj][prop] = obj[prop] end
             obj[prop] = value
         end
@@ -57,6 +68,7 @@ return function(UI)
                 for prop, value in pairs(props) do pcall(function() obj[prop] = value end) end
             end
             table.clear(old)
+            count = 0
         end
         UI:onUnload(o.restore)
         return o

@@ -1,6 +1,6 @@
 # Yoki: guide for AI
 
-Yoki is one Roblox script that loads a hub for the game you are in, and a default hub everywhere else. Read this page before you add or change a hub. You need one more page, the library's: https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.13/docs/AI_CHEATSHEET.md (never read `library.lua`, it is huge).
+Yoki is one Roblox script that loads a hub for the game you are in, and a default hub everywhere else. Read this page before you add or change a hub. You need one more page, the library's: https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.14/docs/AI_CHEATSHEET.md (never read `library.lua`, it is huge).
 
 ## Files
 
@@ -73,9 +73,10 @@ Every hub that uses the kit gets its newest version, so only add to it: never ch
 - `game:HttpGet(url)` gives the first copy until Roblox closes. Always use `game:HttpGet(url, true)`, or `download`.
 - `UI:loop` stops when its function returns `false`. `kit.auto` does not.
 - `UI:setFlag` runs the callback. `control.set` does not.
-- A script can have 200 local variables at the top level. In a big hub, put helpers in a table or in a `do ... end` block.
+- A script can have 200 local variables at the top level (`Out of local registers`). In a big hub, put helpers in a table or in a `do ... end` block.
 - "lacking capability Plugin": after calling into a game's own module, that thread may no longer touch the window. Run the call in a thread of its own (`outside` in `chicken_farm.lua`). Some executors also need `setthreadidentity(2)` around `require`, then back to 8.
 - The hub can start before the game has loaded. Look things up when you need them and expect `nil`.
+- Roblox empties weak tables (`__mode`) while the objects in them still exist. Use one for a cache at most, never for things you must put back or must not do twice.
 - Many games check distance, speed or timing on the server. What works on your screen may not count, so check the number the server gives back (coins, wins), not what you see.
 - Two loops that both move the character fight each other. Let one place decide where to go.
 

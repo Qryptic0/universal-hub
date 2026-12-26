@@ -71,6 +71,25 @@ told = {}
 check("dead: does not move you and says so", kit.parts() == nil and not kit.moveTo(CFrame.new(1, 1, 1)) and #told == 1)
 hum.Health = 100
 
+-- changes that are put back, also after many respawns
+local keep = kit.override()
+local first = Instance.new("Part")
+first.Parent = workspace
+keep.set(first, "CanCollide", false)
+for _ = 1, 1300 do
+    local old = Instance.new("Part")
+    old.Parent = workspace
+    keep.set(old, "CanCollide", false)
+    old:Destroy()
+end
+local last = Instance.new("Part")
+last.Parent = workspace
+keep.set(last, "CanCollide", false)
+keep.restore()
+check("puts back everything that still exists", first.CanCollide and last.CanCollide)
+first:Destroy()
+last:Destroy()
+
 -- seeing players
 local other = addPlayer("Friend")
 local theirs = spawnChar(other, 30)
