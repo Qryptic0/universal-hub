@@ -18,10 +18,7 @@
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local shared = env._UniversalHub -- set by hub.lua, which keeps a copy of every download for when GitHub is down
 local function download(url) return shared and shared.get(url) or game:HttpGet(url, true) end
-local CoolGUI = loadstring(download("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.13/library.lua"))()
-local DEFAULT_HUB = "https://raw.githubusercontent.com/Qryptic0/yoki/main/universal.lua"
-local HUB_URL = "https://raw.githubusercontent.com/Qryptic0/yoki/main/hub.lua"
-local HOP_URL = "https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.13/addons/serverhop.lua"
+local CoolGUI = loadstring(download("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.14/library.lua"))()
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -32,12 +29,13 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Chicken Farm",
     subtitle     = "Runs your farm for you",
-    version      = "v1.1",
+    version      = "v1.2",
     glyph        = "C",
     theme        = "obsidian",
     configFolder = "ChickenFarm",
     toggleKey    = Enum.KeyCode.RightShift,
 })
+local kit = loadstring(download("https://raw.githubusercontent.com/Qryptic0/yoki/main/kit.lua"))()(UI)
 local catMain, catWorld, catMisc = UI:addCategory("Main"), UI:addCategory("World"), UI:addCategory("Misc")
 local tabFarm = UI:addTab("Farm", catMain, { icon = "coin" })
 local tabSpend = UI:addTab("Upgrades", catMain, { icon = "chart" })
@@ -176,29 +174,40 @@ local function toggle(group, title, desc, flag, default) -- a switch that the lo
 end
 
 -- Eggs: only your own are ever in this folder, the game makes them on your side
-local taken = setmetatable({}, { __mode = "k" })
+local taken = {}
 local function take(egg)
     if not on.eggs or taken[egg] or not egg:GetAttribute("Tier") or stat("Cash") == nil then return end
     taken[egg] = true
     outside(Network.FireServer, "Collect Egg", egg.Name)
-    task.defer(function() if egg.Parent then egg:Destroy() end end) -- the game does the same when you touch one
+    task.defer(function() -- the game does the same when you touch one
+        if egg.Parent then egg:Destroy() end
+        taken[egg] = nil
+    end)
 end
-local eggs = workspace:FindFirstChild("Eggs")
-if eggs and ready then
-    UI:track(eggs.ChildAdded:Connect(take))
+local eggs
+local function findEggs() -- the folder can load after this hub
+    if eggs and eggs.Parent then return end
+    eggs = workspace:FindFirstChild("Eggs")
+    if eggs then UI:track(eggs.ChildAdded:Connect(take)) end
+end
+if ready then
+    findEggs()
     UI:loop(1, function()
-        if on.eggs then for _, egg in ipairs(eggs:GetChildren()) do take(egg) end end
+        findEggs()
+        if on.eggs and eggs then for _, egg in ipairs(eggs:GetChildren()) do take(egg) end end
     end)
 end
 toggle(farm, "Collect Eggs", "Picks up every egg the moment it drops, from anywhere.", "eggs")
 
 local waitMult, wantMult, longest = true, 1.1, 60
-toggle(farm, "Deposit Eggs", "Sends your eggs off to be sold.", "deposit")
-farm:addToggle("Wait for a Good Multiplier", "It changes every 30 seconds, from 0.5x to 1.5x.", true, function(v) waitMult = v end, "waitMult")
-farm:addSlider("Deposit From", "Higher pays more per egg, but you wait longer.", 0.8, 1.5, wantMult, function(v) wantMult = v end,
-    { step = 0.05, suffix = "x", flag = "wantMult" })
-farm:addSlider("Longest Wait", "After this, 1x is good enough. After twice this, anything is.", 30, 600, longest, function(v) longest = v end,
-    { step = 10, suffix = " s", flag = "longest" })
+local depositSwitch = toggle(farm, "Deposit Eggs", "Sends your eggs off to be sold.", "deposit")
+local waitSwitch = farm:addToggle("Wait for a Good Multiplier", "It changes every 30 seconds, from 0.5x to 1.5x.", true, function(v) waitMult = v end, "waitMult")
+UI:foldUnder(waitSwitch,
+    farm:addSlider("Deposit From", "Higher pays more per egg, but you wait longer.", 0.8, 1.5, wantMult, function(v) wantMult = v end,
+        { step = 0.05, suffix = "x", flag = "wantMult" }),
+    farm:addSlider("Longest Wait", "After this, 1x is good enough. After twice this, anything is.", 30, 600, longest, function(v) longest = v end,
+        { step = 10, suffix = " s", flag = "longest" }))
+UI:foldUnder(depositSwitch, waitSwitch)
 toggle(farm, "Collect Cash", "Empties the cash pad every 2 seconds.", "cash")
 
 -- The obby reward: 2x eggs for 5 minutes (longer with the gem upgrade), once every 15 minutes, from Rebirth 1
@@ -277,9 +286,9 @@ toggle(grow, "Upgrade Processing", "Only when eggs come in faster than they sell
 
 local again = tabSpend:addGroup("Rebirth", true)
 local saveFor = 180
-toggle(again, "Auto Rebirth", "Starts your farm over for more cash per egg, as soon as you can pay.", "rebirth")
-again:addSlider("Save Up For", "Stops spending when the next rebirth is this close.", 0, 900, saveFor, function(v) saveFor = v end,
-    { step = 30, suffix = " s", flag = "saveFor" })
+UI:foldUnder(toggle(again, "Auto Rebirth", "Starts your farm over for more cash per egg, as soon as you can pay.", "rebirth"),
+    again:addSlider("Save Up For", "Stops spending when the next rebirth is this close.", 0, 900, saveFor, function(v) saveFor = v end,
+        { step = 30, suffix = " s", flag = "saveFor" }))
 
 local function keepUp() return Prices.KeepUp(LocalPlayer) end
 local function rebirthCost() return ready and Prices.GetRebirthReq(num("Rebirth") + 1) or nil end
@@ -445,11 +454,12 @@ toggle(free, "Offline Eggs", "Claims what your farm laid while you were away. Le
 toggle(free, "Group Gift", "Cash every 10 minutes, if you are in the game's group.", "group")
 
 local function blockFree() return num("EquippedLuckyBlock") == 0 and num("AwardedChicken") == 0 end
-local tries = setmetatable({}, { __mode = "k" })
+local tries = {}
 every(1, "Lucky blocks", function()
     if not on.luckyBlocks then return end
+    for block in pairs(tries) do if not block.Parent then tries[block] = nil end end
     for _, block in ipairs(eggs and eggs:GetChildren() or {}) do
-        if block:GetAttribute("LuckyBlock") and (tries[block] or 0) < 5 and (block:GetAttribute("Christmas") or blockFree()) then
+        if block:GetAttribute("LuckyBlock") and (tries[block] or 0) < 5 and not resting("Collect Lucky Block") and (block:GetAttribute("Christmas") or blockFree()) then
             tries[block] = (tries[block] or 0) + 1
             if ask("Collect Lucky Block", 2, block.Name) then
                 if block.Parent then block:Destroy() end
@@ -621,14 +631,14 @@ local function normalSpeed()
     if hum and hum == speedHum and gameSpeed and hum.WalkSpeed == speed then hum.WalkSpeed = gameSpeed end
     gameSpeed, speedHum = nil, nil
 end
-walk:addToggle("Walk Speed", "The farm doesn't need this, it runs from anywhere.", false, function(v)
+local walkSwitch = walk:addToggle("Walk Speed", "The farm doesn't need this, it runs from anywhere.", false, function(v)
     if not v then normalSpeed() end
     speedOn = v
 end, "speedOn")
-walk:addSlider("Speed", "Normal is 16.", 16, 100, speed, function(v)
+UI:foldUnder(walkSwitch, walk:addSlider("Speed", "Normal is 16.", 16, 100, speed, function(v)
     if speedHum and speedHum.WalkSpeed == speed then speedHum.WalkSpeed = v end
     speed = v
-end, { flag = "speed", typeMax = 250 })
+end, { flag = "speed", typeMax = 250 }))
 UI:track(RunService.Heartbeat:Connect(function()
     if not speedOn then return end
     local hum = human()
@@ -650,44 +660,16 @@ trips:addButton("My Farm", "Puts you back on your own farm.", "Go", function()
 end)
 
 -- === TOOLS ===
-local tools = tabTools:addGroup("Tools", true)
-local antiAfk, reload, lastInput = true, false, os.clock()
-tools:addToggle("Anti-AFK", "The game sends you to a new server after 15 minutes without a key press. This stops that.", true, function(v) antiAfk = v end, "antiAfk")
-local function wiggle()
-    local vu = game:GetService("VirtualUser")
-    vu:CaptureController()
-    vu:ClickButton2(Vector2.new())
-    lastInput = os.clock()
+kit.tools(tabTools:addGroup("Tools", true), { afk = "The game sends you to a new server after 15 minutes without a key press. This stops that." })
+do -- the game counts by itself too
+    local lastInput = os.clock()
+    UI:track(UserInputService.InputBegan:Connect(function() lastInput = os.clock() end))
+    UI:loop(30, function()
+        if not kit.on.antiAfk or os.clock() - lastInput < 300 then return end
+        lastInput = os.clock()
+        kit.wiggle()
+    end)
 end
-UI:track(UserInputService.InputBegan:Connect(function() lastInput = os.clock() end))
-UI:track(LocalPlayer.Idled:Connect(function() if antiAfk then wiggle() end end))
-UI:loop(30, function() if antiAfk and os.clock() - lastInput > 300 then wiggle() end end) -- the game counts by itself too
-tools:addToggle("Start Again After a Hop", "Turn on if this hub is not in your executor's AutoExec folder.", false, function(v) reload = v end, "reload")
-local function travel(how, opts)
-    local ok, src = pcall(download, HOP_URL)
-    local fn = ok and loadstring(src)
-    if not fn then return UI:notify("Could not hop", "The hop helper did not download. Try again.", "danger") end
-    opts.autoExecUrl = reload and HUB_URL or nil
-    UI:notify("Leaving", how == "rejoin" and "Joining this server again..." or "Looking for a server...", "info")
-    local went, why = fn()[how](opts)
-    if not went then UI:notify("Could not hop", tostring(why), "danger") end
-end
-tools:addButtonRow("Join Another Server", "Quiet has the fewest players.", {
-    { text = "Quiet", style = "accent", callback = function() travel("hop", { sort = "smallest" }) end },
-    { text = "Random", callback = function() travel("hop", { sort = "random" }) end },
-})
-tools:addButton("Join This Server Again", "Fixes most stuck games.", "Rejoin", function() travel("rejoin", {}) end)
-tools:addButton("Default Hub", "Opens next to this one: auto-rejoin, staff alerts, FPS limit and more.", "Open", function()
-    if shared then
-        local opened, why = shared.openDefault()
-        if not opened then UI:notify("Could not open", "The default hub " .. why, "danger") end
-        return
-    end
-    local ok, src = pcall(function() return game:HttpGet(DEFAULT_HUB, true) end)
-    local fn = ok and loadstring(src, "=Yoki")
-    if not fn then return UI:notify("Could not open", "The default hub did not download. Try again.", "danger") end
-    fn()
-end)
 
 UI:onUnload(function() for flag in pairs(on) do on[flag] = false end end) -- a loop that is waiting for the server stops too
 
