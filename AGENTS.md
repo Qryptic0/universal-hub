@@ -77,7 +77,7 @@ Every hub that uses the kit gets its newest version, so only add to it: never ch
 - A script can have 200 local variables at the top level (`Out of local registers`). In a big hub, put helpers in a table or in a `do ... end` block.
 - "lacking capability Plugin": after calling into a game's own module, that thread may no longer touch the window. Run the call in a thread of its own (`outside` in `chicken_farm.lua`). Some executors also need `setthreadidentity(2)` around `require`, then back to 8.
 - The hub can start before the game has loaded. Look things up when you need them and expect `nil`.
-- Roblox empties weak tables (`__mode`) while the objects in them still exist. Use one for a cache at most, never for things you must put back or must not do twice.
+- Roblox empties weak tables (`__mode`) while the objects in them still exist, so the tests refuse them. Use a normal table and remove what is gone.
 - Many games check distance, speed or timing on the server. What works on your screen may not count, so check the number the server gives back (coins, wins), not what you see.
 - Two loops that both move the character fight each other. Let one place decide where to go.
 

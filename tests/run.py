@@ -64,6 +64,12 @@ def check_list():
                 bad.append(f'hub.lua: {name} has "{flag}", which is not a shared switch of universal.lua')
     for path in sorted(glob.glob(ROOT + "/*.lua")):
         file, source = os.path.basename(path), read(path)
+        # Two traps that only show in the real game, see "Things that went wrong before" in AGENTS.md
+        if "__mode" in source:
+            bad.append(f"{file}: a weak table (__mode). Roblox empties those while the objects still exist")
+        for call in re.findall(r":HttpGet\(((?:[^()]|\([^()]*\))*)\)", source):
+            if not call.endswith(", true"):
+                bad.append(f"{file}: HttpGet({call}) without true gives an old copy until Roblox closes")
         if file in NOT_HUBS:
             continue
         for needed in ("addSettingsPreset(", "applyAutoLoad("):
