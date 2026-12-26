@@ -9,10 +9,7 @@
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local shared = env._UniversalHub -- set by hub.lua, which keeps a copy of every download for when GitHub is down
 local function download(url) return shared and shared.get(url) or game:HttpGet(url, true) end
-local CoolGUI = loadstring(download("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.13/library.lua"))()
-local DEFAULT_HUB = "https://raw.githubusercontent.com/Qryptic0/yoki/main/universal.lua"
-local HUB_URL = "https://raw.githubusercontent.com/Qryptic0/yoki/main/hub.lua"
-local HOP_URL = "https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.13/addons/serverhop.lua"
+local CoolGUI = loadstring(download("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.14/library.lua"))()
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -24,12 +21,13 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Murder Mystery 2",
     subtitle     = "Roles, coins and staying alive",
-    version      = "v1.0",
+    version      = "v1.1",
     glyph        = "M",
     theme        = "obsidian",
     configFolder = "MurderMystery2",
     toggleKey    = Enum.KeyCode.RightShift,
 })
+local kit = loadstring(download("https://raw.githubusercontent.com/Qryptic0/yoki/main/kit.lua"))()(UI)
 local catMain, catWorld, catMisc = UI:addCategory("Main"), UI:addCategory("World"), UI:addCategory("Misc")
 local tabRoles = UI:addTab("Roles", catMain, { icon = "eye" })
 local tabSafe = UI:addTab("Stay Alive", catMain, { icon = "shield" })
@@ -156,22 +154,24 @@ local stats = who:addStatGrid({
 local tellRoles = true
 who:addToggle("Tell Me at the Start", "A message with the murderer and sheriff, some seconds before the round begins.", true, function(on) tellRoles = on end, "tellRoles")
 local see = tabRoles:addGroup("See Roles", true)
-see:addToggle("See Roles Through Walls", "Name, role and distance above everyone still alive.", true, function(on)
+local seeRows = {}
+local seeToggle = see:addToggle("See Roles Through Walls", "Name, role and distance above everyone still alive.", true, function(on)
     seeOn = on
     drawTags()
 end, "seeRoles")
-see:addToggle("Outline", "A glow around each player in the color of their role.", true, function(on) outline = on end, "outline")
+table.insert(seeRows, see:addToggle("Outline", "A glow around each player in the color of their role.", true, function(on) outline = on end, "outline"))
 for _, item in ipairs({ { "Murderer", "Red." }, { "Sheriff", "Blue. Also the Hero, who picked up the dropped gun." }, { "Innocent", "Green." } }) do
     local look = LOOK[item[1]]
-    see:addToggle("Show " .. item[1], item[2], true, function(on) look.on = on end, look.flag)
+    table.insert(seeRows, see:addToggle("Show " .. item[1], item[2], true, function(on) look.on = on end, look.flag))
 end
+UI:foldUnder(seeToggle, table.unpack(seeRows))
 
 -- === STAY ALIVE ===
 local alarm = tabSafe:addGroup("Murderer Alarm", true)
 local alarmOn, alarmAt, alarmSound, close = true, 40, true, false
-alarm:addToggle("Warn Me", "Tells you when the murderer comes close.", true, function(on) alarmOn = on end, "alarm")
-alarm:addSlider("Warn at", "Distance to the murderer.", 10, 150, alarmAt, function(v) alarmAt = v end, { suffix = " studs", flag = "alarmAt" })
-alarm:addToggle("Sound", "A short ping with the warning.", true, function(on) alarmSound = on end, "alarmSound")
+UI:foldUnder(alarm:addToggle("Warn Me", "Tells you when the murderer comes close.", true, function(on) alarmOn = on end, "alarm"),
+    alarm:addSlider("Warn at", "Distance to the murderer.", 10, 150, alarmAt, function(v) alarmAt = v end, { suffix = " studs", flag = "alarmAt" }),
+    alarm:addToggle("Sound", "A short ping with the warning.", true, function(on) alarmSound = on end, "alarmSound"))
 local function checkAlarm()
     local _, _, root = parts()
     local away = alarmOn and round.me and root and danger(root.Position)
@@ -249,9 +249,9 @@ end
 -- === DODGE ===
 local dodge = tabSafe:addGroup("Auto Dodge", true)
 local dodgeOn, dodgeAt, dodgeSheriff, dodgedAt = false, 15, false, 0
-dodge:addToggle("Move Away by Itself", "Puts you far away on the map when the murderer gets too close.", false, function(on) dodgeOn = on end, "dodge")
-dodge:addSlider("Move at", "Distance to the murderer. A knife reaches about 7 studs, a thrown one much farther.", 8, 60, dodgeAt, function(v) dodgeAt = v end, { suffix = " studs", flag = "dodgeAt" })
-dodge:addToggle("Also With the Gun", "Off: you stay and can shoot.", false, function(on) dodgeSheriff = on end, "dodgeSheriff")
+UI:foldUnder(dodge:addToggle("Move Away by Itself", "Puts you far away on the map when the murderer gets too close.", false, function(on) dodgeOn = on end, "dodge"),
+    dodge:addSlider("Move at", "Distance to the murderer. A knife reaches about 7 studs, a thrown one much farther.", 8, 60, dodgeAt, function(v) dodgeAt = v end, { suffix = " studs", flag = "dodgeAt" }),
+    dodge:addToggle("Also With the Gun", "Off: you stay and can shoot.", false, function(on) dodgeSheriff = on end, "dodgeSheriff"))
 local function farSpot() -- the place players start that is farthest from the murderer
     local best, bestAway
     local spawns = round.map and round.map:FindFirstChild("Spawns")
@@ -383,12 +383,12 @@ local function nextCoin(root)
     end
     return best, left
 end
-coinBox:addToggle("Collect Coins", "Glides from coin to coin, through walls, until your bag is full. Goes on next round.", false, function(on)
+UI:foldUnder(coinBox:addToggle("Collect Coins", "Glides from coin to coin, through walls, until your bag is full. Goes on next round.", false, function(on)
     coinsOn = on
     if not on then stopMoving() end
-end, "coins")
-coinBox:addSlider("Speed", "Studs per second. Walking is 16. Faster is easier to notice.", 10, 60, coinSpeed, function(v) coinSpeed = v end, { flag = "coinSpeed", typeMax = 150 })
-coinBox:addSlider("Stay Away From the Murderer", "Skips coins closer to the murderer than this.", 0, 100, coinAway, function(v) coinAway = v end, { suffix = " studs", flag = "coinAway" })
+end, "coins"),
+    coinBox:addSlider("Speed", "Studs per second. Walking is 16. Faster is easier to notice.", 10, 60, coinSpeed, function(v) coinSpeed = v end, { flag = "coinSpeed", typeMax = 150 }),
+    coinBox:addSlider("Stay Away From the Murderer", "Skips coins closer to the murderer than this.", 0, 100, coinAway, function(v) coinAway = v end, { suffix = " studs", flag = "coinAway" }))
 local coinStats = coinBox:addStatGrid({
     { id = "bag", label = "Bag", value = "-" },
     { id = "left", label = "On the Map", value = "-" },
@@ -479,16 +479,14 @@ local function normalJump()
     local _, hum = parts()
     if hum then hum.JumpPower = 50 end
 end
-walk:addToggle("Walk Speed", "Keeps your speed at the number below.", false, function(on)
+UI:foldUnder(walk:addToggle("Walk Speed", "Keeps your speed at the number you pick.", false, function(on)
     speedOn = on
     if not on then normalSpeed() end
-end, "speedOn")
-walk:addSlider("Speed", "Normal is 16. A little more is hard to notice.", 16, 60, speed, function(v) speed = v end, { flag = "speed", typeMax = 200 })
-walk:addToggle("Jump Power", "Keeps your jump at the number below.", false, function(on)
+end, "speedOn"), walk:addSlider("Speed", "Normal is 16. A little more is hard to notice.", 16, 60, speed, function(v) speed = v end, { flag = "speed", typeMax = 200 }))
+UI:foldUnder(walk:addToggle("Jump Power", "Keeps your jump at the number you pick.", false, function(on)
     jumpOn = on
     if not on then normalJump() end
-end, "jumpOn")
-walk:addSlider("Jump", "Normal is 50.", 50, 150, jump, function(v) jump = v end, { flag = "jump", typeMax = 400 })
+end, "jumpOn"), walk:addSlider("Jump", "Normal is 50.", 50, 150, jump, function(v) jump = v end, { flag = "jump", typeMax = 400 }))
 walk:addToggle("Traps Can't Hold You", "You keep walking when you step in a trap.", true, function(on) trapsOn = on end, "noTraps")
 UI:track(RunService.Heartbeat:Connect(function()
     local _, hum = parts()
@@ -540,11 +538,10 @@ local function flyDirection(facing, hum)
     local dir = look * ahead + right * side + Vector3.yAxis * up
     return dir.Magnitude > 1 and dir.Unit or dir
 end
-air:addToggle("Fly", "WASD to steer, Space or E up, Ctrl or Q down.", false, function(on)
+UI:foldUnder(air:addToggle("Fly", "WASD to steer, Space or E up, Ctrl or Q down.", false, function(on)
     flyOn = on
     if not on then stopFlying() end
-end, "fly")
-air:addSlider("Fly Speed", "Studs per second. Walking is 16.", 10, 150, flySpeed, function(v) flySpeed = v end, { flag = "flySpeed", typeMax = 400 })
+end, "fly"), air:addSlider("Fly Speed", "Studs per second. Walking is 16.", 10, 150, flySpeed, function(v) flySpeed = v end, { flag = "flySpeed", typeMax = 400 }))
 UI:track(RunService.RenderStepped:Connect(function()
     if not flyOn or moving then return stopFlying() end
     local _, hum, root = parts()
@@ -580,41 +577,7 @@ end)
 tabMove:addGroup("Good to Know", true):addLabel("Right-click any switch to give it a key. The server sees where you are, so flying and high speeds can get you reported, kicked or banned.")
 
 -- === TOOLS ===
-local tools = tabTools:addGroup("Tools", true)
-local antiAfk, reload = true, false
-tools:addToggle("Anti-AFK", "Roblox won't kick you for standing still.", true, function(on) antiAfk = on end, "antiAfk")
-UI:track(LocalPlayer.Idled:Connect(function()
-    if not antiAfk then return end
-    local vu = game:GetService("VirtualUser")
-    vu:CaptureController()
-    vu:ClickButton2(Vector2.new())
-end))
-tools:addToggle("Start Again After a Hop", "Turn on if this hub is not in your executor's AutoExec folder.", false, function(v) reload = v end, "reload")
-local function travel(how, opts)
-    local ok, src = pcall(download, HOP_URL)
-    local fn = ok and loadstring(src)
-    if not fn then return UI:notify("Could not hop", "The hop helper did not download. Try again.", "danger") end
-    opts.autoExecUrl = reload and HUB_URL or nil
-    UI:notify("Leaving", how == "rejoin" and "Joining this server again..." or "Looking for a server...", "info")
-    local went, why = fn()[how](opts)
-    if not went then UI:notify("Could not hop", tostring(why), "danger") end
-end
-tools:addButtonRow("Join Another Server", "Quiet has the fewest players.", {
-    { text = "Quiet", style = "accent", callback = function() travel("hop", { sort = "smallest" }) end },
-    { text = "Random", callback = function() travel("hop", { sort = "random" }) end },
-})
-tools:addButton("Join This Server Again", "Fixes most stuck games.", "Rejoin", function() travel("rejoin", {}) end)
-tools:addButton("Default Hub", "Opens next to this one: auto-rejoin, staff alerts, FPS limit and more.", "Open", function()
-    if shared then
-        local opened, why = shared.openDefault()
-        if not opened then UI:notify("Could not open", "The default hub " .. why, "danger") end
-        return
-    end
-    local ok, src = pcall(function() return game:HttpGet(DEFAULT_HUB, true) end)
-    local fn = ok and loadstring(src, "=Yoki")
-    if not fn then return UI:notify("Could not open", "The default hub did not download. Try again.", "danger") end
-    fn()
-end)
+kit.tools(tabTools:addGroup("Tools", true))
 
 tabSettings:addSettingsPreset()
 UI:applyAutoLoad()
