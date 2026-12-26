@@ -33,9 +33,10 @@
 --   A lightning rod caught a strike right where the player stood.
 --   A storm: CreateLightning names the spot and the seconds until it hits (5.5). It hurts within 18 studs of the spot on the ground.
 --   Stronghold: 11 waves of cultists on 3 floors took 41 seconds from 22 studs above them, without a scratch, and gave 5 Diamonds.
+--     The second one ran into the night: the Deer stood on the roof next to you, 40 health a hit. The clock runs 20 minutes from the win.
 --     It starts when you walk through the first room, never before OpenTime. Level goes up when it is won, OpenTime only later.
 --   Ammo is taken with RequestConsumeItem, close by: 46 packs in 7 seconds. Two guns or swords can be carried, so the weaker is dropped.
--- Not tried live: cooking, Hunt, Dodge Lightning during a real strike, a second raid, and starting new matches by itself.
+-- Not tried live: cooking, Hunt, Dodge Lightning during a real strike, the third raid (more cultists), and starting new matches by itself.
 -- Left alone on purpose: ForyxeAdmin_V3 and every other admin or test remote, revives and everything that costs Robux or Diamonds.
 
 local env = (type(getgenv) == "function" and getgenv()) or _G
@@ -53,7 +54,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Survive 99 Nights",
     subtitle     = "Yoki",
-    version      = "v1.8",
+    version      = "v1.9",
     glyph        = "9",
     theme        = "obsidian",
     configFolder = "Survive99Nights",
@@ -1404,7 +1405,26 @@ function S.trigger()
     end
     return nil
 end
+local DAYLIGHT = 85 -- seconds a raid wants before the night. The Deer comes with the dark, climbs onto the roof and takes 40 health a hit
+function S.dark() return G.night() or (workspace:GetAttribute("SecondsLeft") or 999) < DAYLIGHT end
+local function monster() -- the Deer and its friends: they can't be fought, only avoided
+    for _, npc in ipairs(G.list("Characters")) do
+        if npc:GetAttribute("IsMonster") and G.pos(npc) then
+            local _, _, root = kit.parts()
+            if root and (G.pos(npc) - root.Position).Magnitude < 130 then return G.pos(npc) end
+        end
+    end
+    return nil
+end
+local function above(target) -- where to float. With the Deer around higher up and on the other side, still within reach of the hits
+    local deer = monster()
+    if not deer then return target + Vector3.new(0, 22, 0) end
+    local off = flat(target - deer)
+    off = off.Magnitude > 1 and off.Unit or Vector3.new(1, 0, 0)
+    return target + off * 34 + Vector3.new(0, 42, 0)
+end
 function J.raid()
+    if S.dark() then return false end
     if not on("raid") or not S.look() or S.left() ~= 0 or skipped("raid") or hurt(0.8) or not G.weapon() then return false end
     say("Raiding the Stronghold", "It is open. Three floors of cultists, then the Diamonds.")
     local before, opened, level = LocalPlayer:GetAttribute("Diamonds") or 0, S.opens, S.level
@@ -1416,7 +1436,7 @@ function J.raid()
     while UI:isAlive() and on("raid") and os.clock() - from < 360 do
         local _, _, root = kit.parts()
         if not root then fighting = false return true end
-        if hurt(0.35) then break end
+        if hurt(0.45) then break end
         S.look()
         local list = raiders(root.Position)
         if #list == 0 and seen > 0 and S.level > level then done = true break end -- it goes up the moment the last gate opens
@@ -1425,7 +1445,7 @@ function J.raid()
             for _, e in ipairs(list) do if not killed[e.npc] then killed[e.npc] = true seen += 1 end end
             say("Raiding the Stronghold", ("%d cultists seen, %d alive."):format(seen, #list))
             fighting = true
-            float = CFrame.new(list[1].at + Vector3.new(0, 22, 0))
+            float = CFrame.new(above(list[1].at))
         else
             fighting = false
             local start = S.trigger()
@@ -1439,7 +1459,7 @@ function J.raid()
         task.wait(0.15)
     end
     fighting = false
-    if done or seen > 0 then -- the chest and the Diamonds appear when the last gate opens
+    if done then -- the chest and the Diamonds appear when the last gate opens
         from = os.clock()
         while UI:isAlive() and os.clock() - from < 25 and (LocalPlayer:GetAttribute("Diamonds") or 0) < before + 5 do
             say("Taking the loot", "The Diamonds lie on the top floor.")
@@ -1611,7 +1631,7 @@ do
     end)
     local runInfo = groupRunD:addLabel("Diamonds: -")
     local groupRaid = tabDiamonds:addGroup("Stronghold", true)
-    kit.toggle(groupRaid, "Raid When It Opens", "Flies to the Stronghold when it opens, hits all three floors of cultists from out of their reach and takes the Diamonds. Works together with Run It All.", "raid", false)
+    kit.toggle(groupRaid, "Raid When It Opens", "Flies to the Stronghold when it opens, hits all three floors of cultists from out of their reach and takes the Diamonds. Only by day, because at night the Deer comes along. Works together with Run It All.", "raid", false)
     local raidInfo = groupRaid:addLabel("Stronghold: -")
     groupRaid:addLabel("The Stronghold opens 20 minutes after a match starts, then every 20 minutes. Not every map has one.")
 
@@ -1639,7 +1659,7 @@ do
         local got = state.got + (LocalPlayer:GetAttribute("Diamonds") or 0) - (start or 0)
         local left = S.left()
         raidInfo.Text = not S.at and (S.sweeps > 0 and "Stronghold: none found on this map" or "Stronghold: not seen yet, it takes campfire level 4")
-            or left == 0 and (skipped("raid") and S.raids > 0 and "Stronghold: raided, the next clock starts soon" or "Stronghold: open now") or ("Stronghold: level %d, opens in %d:%02d"):format(S.level, left // 60, left % 60)
+            or left == 0 and (skipped("raid") and S.raids > 0 and "Stronghold: raided, the next clock starts soon" or S.dark() and "Stronghold: open, the raid waits for the morning because of the Deer" or "Stronghold: open now") or ("Stronghold: level %d, opens in %d:%02d"):format(S.level, left // 60, left % 60)
         runInfo.Text = ("Diamonds: %d now, %d won, %d raids, %d other matches tried"):format(LocalPlayer:GetAttribute("Diamonds") or 0, got, S.raids, state.matches)
         if not kit.on.diamondRun or leaving then return end
         if G.level() >= 6 then bigSince = bigSince or os.clock() end

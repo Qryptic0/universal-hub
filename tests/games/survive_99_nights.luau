@@ -393,6 +393,12 @@ function GAME_TEST(UI, check)
     run(4)
     check("raid: stays away while it is closed", away() < 60 and shown("opens in 1:00"), away())
     inside:SetAttribute("OpenTime", 4990)
+    workspace:SetAttribute("SecondsLeft", 40)
+    run(4)
+    check("raid: waits for the morning", away() < 60 and shown("waits for the morning"), away())
+    workspace:SetAttribute("SecondsLeft", 170)
+    local deer = attrs(thing("Deer", chars, at(292, 70, 0)), { IsMonster = true, NotAttackable = true })
+    local closest = 999
     for _ = 1, 120 do
         run(.5)
         if wave == 0 and (me() - start.CFrame.Position).Magnitude < 9 then nextWave() end
@@ -401,10 +407,13 @@ function GAME_TEST(UI, check)
             for _, w in ipairs(alive) do if w.Parent then n += 1 end end
             if n == 0 then nextWave() end
         end
+        if wave > 0 and wave < 4 then closest = math.min(closest, (me() - deer:GetPivot().Position).Magnitude) end
         if LP:GetAttribute("Diamonds") == 15 and away() < 60 then break end
     end
     check("raid: wakes them and beats every wave", wave == 4, wave)
     check("raid: takes the Diamonds", LP:GetAttribute("Diamonds") == 15, LP:GetAttribute("Diamonds"))
+    check("raid: keeps away from the Deer", closest > 20, closest)
+    deer:Destroy()
     check("raid: comes home", away() < 60, away())
     UI:setFlag("raid", false)
     run(1)
