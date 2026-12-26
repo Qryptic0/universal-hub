@@ -32,7 +32,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Treasure Hunt",
     subtitle     = "Digs, sells and rebirths for you",
-    version      = "v1.14",
+    version      = "v1.15",
     glyph        = "T",
     theme        = "obsidian",
     configFolder = "TreasureHuntSimulator",
@@ -687,6 +687,18 @@ local function digMine()
 end
 
 local shaft, emptySince = nil, nil
+zone.skip = {} -- hole -> the collapse in which nothing loaded there
+function zone.deepStart(mine) -- the deepest hole anybody dug: deep sand is strong, so every hit counts in full
+    local hole
+    for name, p in pairs(gone) do
+        if p ~= true and p.Y > -29900 and zone.skip[name] ~= collapsed and (not hole or p.Y < hole.Y) and mineAt(p) == mine then hole = p end
+    end
+    if not hole or (spot and mineAt(spot) == mine and spot.Y < hole.Y + 100) then return false end
+    zone.skip[tostring(hole)] = collapsed -- once is enough
+    visit(hole)
+    task.wait(0.4)
+    return true
+end
 local function startAt(mine, b)
     shaft = { x = b.Position.X, z = b.Position.Z, y = b.Position.Y, mine = mine, collapse = collapsed, pos = b.Position + SIDES[1] }
     emptySince = nil
@@ -700,6 +712,7 @@ local function digSand()
     end
     if not shaft or shaft.mine ~= mine or shaft.collapse ~= collapsed or not spot then
         shaft = nil
+        if on.deeper and zone.deepStart(mine) then return end
         local b = lowest(mine)
         if b then startAt(mine, b) elseif not spot or mineAt(spot) ~= mine then visit(surface(mine)) end
         return
@@ -1146,12 +1159,15 @@ end
         repeat poll() until me.owned[name] or os.clock() - t > 2 or not UI:isAlive()
         if not me.owned[name] then failed[name] = os.clock() + 300 else nextHit = 0 end
     end
-    local function sellNow()
+    local function sellNow(want) -- false when you turn out to carry less than that
         doing = "Selling"
         local hut = bestHut()
         rush.pos = spot or rush.pos
         goTo(hut.sell)
-        task.wait(math.max(0.06, rush.sold + 1.95 - os.clock()))
+        local left_ = os.clock()
+        while want and me.sand < want and os.clock() - left_ < 0.35 and UI:isAlive() do poll() end
+        if want and me.sand < want then rush.fired = {} back() return false end -- a hit got lost
+        task.wait(math.max(0.06 - (os.clock() - left_), rush.sold + 1.95 - os.clock()))
         local t, over = os.clock(), false
         task.spawn(function() -- it takes the first one after you arrived
             while not over and UI:isAlive() do
@@ -1166,6 +1182,10 @@ end
             soldOut = os.clock() + 20
             UI:notify("Could not sell", "The hut did not take your sand. Trying again in 20 seconds.", "warning", 6)
         end
+    end
+    local function landed() -- the last hit had time to reach the server, so you can leave
+        local last = rush.fired[#rush.fired]
+        if last and os.clock() - last[1] < 0.09 then task.wait(0.09 - (os.clock() - last[1])) end
     end
     local function rebirthNow()
         doing = "Rebirth"
@@ -1272,26 +1292,35 @@ end
                 return
             end
         end
-        if me.coins >= need and (failed.rebirth or 0) < os.clock() then return rebirthNow() end
+        -- With a Bucket the way down in the new mine takes twice as long, so no rebirth in the last seconds
+        local mineLeft = value(workspace:FindFirstChild("Settings"), "TimeUntilCollapse") or 600
+        local mine_ = TOOLS[me.shovel]
+        local keep = mineLeft <= 8 and mine_ and pause(mine_.speed) <= 0.25
+        if not keep and me.coins >= need and (failed.rebirth or 0) < os.clock() then return rebirthNow() end
         local sand = carried()
         local rich = me.coins + sand * price
-        if canSell and rich >= need and (failed.rebirth or 0) < os.clock() then
-            if me.coins + me.sand * price >= need then sellNow() if me.coins >= need then rebirthNow() else back() end
-            else task.wait(0.03) poll() end -- the last hit is still on its way
+        if not keep and canSell and rich >= need and (failed.rebirth or 0) < os.clock() then
+            landed()
+            if sellNow((need - me.coins) / price) ~= false then if me.coins >= need then rebirthNow() else back() end end
             return
         end
-        local item, more = choice(rich, need, price)
+        local item, more
+        if not keep then item, more = choice(rich, need, price) end
         if item and more == 0 and canSell then
             if me.coins >= item.price then return buyNow(item.name) end
-            if me.coins + me.sand * price >= item.price then
-                sellNow()
-                if me.coins >= item.price then buyNow(item.name) else back() end
-            else task.wait(0.03) poll() end
+            landed()
+            if sellNow((item.price - me.coins) / price) ~= false then if me.coins >= item.price then buyNow(item.name) else back() end end
             return
         end
         if mineAt(spot) ~= place.mine then return back() end
-        if os.clock() < nextHit or os.clock() < settle then return end
-        doing = "Digging for rebirth " .. (me.rebirths + 1)
+        local ready_ = math.max(nextHit, settle)
+        if os.clock() < ready_ then -- to the frame: a slow loop costs a bit on every hit
+            if ready_ - os.clock() < 0.06 then
+                while os.clock() < ready_ do task.wait() end
+                if not (UI:isAlive() and rush.active() and tool.Parent) then return end
+            else return end
+        end
+        doing = keep and "Keeping the shovel for the new mine" or "Digging for rebirth " .. (me.rebirths + 1)
         local b = target()
         if b then
             emptySince = nil
