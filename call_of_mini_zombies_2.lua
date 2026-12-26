@@ -20,10 +20,7 @@
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local shared = env._UniversalHub -- set by hub.lua, which keeps a copy of every download for when GitHub is down
 local function download(url) return shared and shared.get(url) or game:HttpGet(url, true) end
-local CoolGUI = loadstring(download("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.13/library.lua"))()
-local DEFAULT_HUB = "https://raw.githubusercontent.com/Qryptic0/yoki/main/universal.lua"
-local HUB_URL = "https://raw.githubusercontent.com/Qryptic0/yoki/main/hub.lua"
-local HOP_URL = "https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.13/addons/serverhop.lua"
+local CoolGUI = loadstring(download("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.14/library.lua"))()
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -35,12 +32,13 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Call of Mini Zombies 2",
     subtitle     = "Gun mods, aim and zombie ESP",
-    version      = "v1.6",
+    version      = "v1.7",
     glyph        = "Z",
     theme        = "obsidian",
     configFolder = "CallOfMiniZombies2",
     toggleKey    = Enum.KeyCode.RightShift,
 })
+local kit = loadstring(download("https://raw.githubusercontent.com/Qryptic0/yoki/main/kit.lua"))()(UI)
 local catMain, catWorld, catMisc = UI:addCategory("Main"), UI:addCategory("World"), UI:addCategory("Misc")
 local tabGuns = UI:addTab("Guns", catMain, { icon = "bolt" })
 local tabAim = UI:addTab("Aim", catMain, { icon = "target" })
@@ -191,8 +189,8 @@ info:addLabel("The server sends this damage back, so it is real. If a mod doesn'
 local fire = tabGuns:addGroup("Gun Mods", true)
 fire:addToggle("No Recoil", "Your view stays still when you shoot.", false, mod("recoil"), "noRecoil")
 fire:addToggle("No Spread", "Every bullet goes where you aim.", false, mod("spread"), "noSpread")
-fire:addToggle("Bigger Explosions", "For rocket and grenade guns. A small gain at most.", false, mod("blastOn"), "blastOn")
-fire:addSlider("Explosion Size", "More than 2x does nothing: the server skips zombies that far away.", 1, 2, mods.blast, mod("blast"), { step = 0.1, suffix = "x", flag = "blast" })
+UI:foldUnder(fire:addToggle("Bigger Explosions", "For rocket and grenade guns. A small gain at most.", false, mod("blastOn"), "blastOn"),
+    fire:addSlider("Explosion Size", "More than 2x does nothing: the server skips zombies that far away.", 1, 2, mods.blast, mod("blast"), { step = 0.1, suffix = "x", flag = "blast" }))
 local hits, lastHit = {}, nil
 local feedback = ReplicatedStorage:FindFirstChild("Remotes")
 feedback = feedback and feedback:FindFirstChild("DamageFeedback")
@@ -342,12 +340,14 @@ local function needShots(on)
 end
 local aimBox = tabAim:addGroup("Aim at Zombies", true)
 local circleOn, circle = false, nil
-aimBox:addToggle("Aim at Zombies", "Your shots turn to the zombie closest to your crosshair. Not for beam guns.", false, function(on)
+local aimSwitch = aimBox:addToggle("Aim at Zombies", "Your shots turn to the zombie closest to your crosshair. Not for beam guns.", false, function(on)
     aimOn = on
     needShots(on)
 end, "aim")
-aimBox:addSlider("Aim Width", "How far from your crosshair a zombie may be.", 2, 60, aimWidth, function(v) aimWidth = v end, { suffix = "°", flag = "aimWidth" })
-aimBox:addToggle("Show Aim Width", "A circle around your crosshair. Zombies outside it are left alone.", false, function(on) circleOn = on end, "aimCircle")
+UI:foldUnder(aimSwitch,
+    aimBox:addSlider("Aim Width", "How far from your crosshair a zombie may be.", 2, 60, aimWidth, function(v) aimWidth = v end, { suffix = "°", flag = "aimWidth" }),
+    aimBox:addToggle("Show Aim Width", "A circle around your crosshair. Zombies outside it are left alone.", false, function(on) circleOn = on end, "aimCircle"),
+    aimBox:addSlider("Aim Distance", "Farther zombies are left alone.", 20, 500, aimRange, function(v) aimRange = v end, { suffix = " studs", flag = "aimRange" }))
 UI:track(RunService.RenderStepped:Connect(function()
     local cam = workspace.CurrentCamera
     if not (circleOn and aimOn and not versus and cam and gunInHand()) then
@@ -367,7 +367,6 @@ UI:track(RunService.RenderStepped:Connect(function()
     local at = UserInputService:GetMouseLocation() - game:GetService("GuiService"):GetGuiInset()
     circle.Position, circle.Size, circle.Visible = UDim2.fromOffset(at.X, at.Y), UDim2.fromOffset(radius * 2, radius * 2), true
 end))
-aimBox:addSlider("Aim Distance", "Farther zombies are left alone.", 20, 500, aimRange, function(v) aimRange = v end, { suffix = " studs", flag = "aimRange" })
 aimBox:addToggle("Aim for the Head", "Many guns do double damage there. Explosive guns always aim at the body.", true, function(on) headOn = on end, "aimHead")
 aimBox:addToggle("Only Headshots", "Never aims at a body, and Auto Shoot waits for a free head. Not for explosive guns.", false, function(on) headOnly = on end, "headOnly")
 aimBox:addToggle("Wait Until They Stand", "Skips zombies that are still climbing out of the ground. Also for Auto Shoot.", true, function(on) waitUp = on end, "waitUp")
@@ -398,14 +397,18 @@ local function checkAuto()
     if pressing == tool and os.clock() - pressedAt < 0.5 then return end -- again now and then, to go on after a reload
     if press("MouseButton1Down") then pressing, pressedAt = tool, os.clock() end
 end
-autoBox:addToggle("Auto Shoot", "Shoots the nearest zombie you have a clear line to, all around you.", false, function(on)
-    if on and type(firesignal) ~= "function" then return UI:notify("Not possible here", "Your executor has no firesignal.", "warning") end
+local autoSwitch = autoBox:addToggle("Auto Shoot", "Shoots the nearest zombie you have a clear line to, all around you.", false, function(on)
+    if on and type(firesignal) ~= "function" then
+        task.defer(function() UI:setFlag("auto", false) end)
+        return UI:notify("Not possible here", "Your executor has no firesignal.", "warning")
+    end
     autoOn = on
     needShots(on)
     if not on then letGo() end
 end, "auto")
-autoBox:addToggle("Only Bosses", "Leaves the normal zombies alone.", false, function(on) autoBoss = on end, "autoBoss")
-autoBox:addSlider("Distance", "Shoots at zombies closer than this.", 10, 300, autoRange, function(v) autoRange = v end, { suffix = " studs", flag = "autoRange" })
+UI:foldUnder(autoSwitch,
+    autoBox:addToggle("Only Bosses", "Leaves the normal zombies alone.", false, function(on) autoBoss = on end, "autoBoss"),
+    autoBox:addSlider("Distance", "Shoots at zombies closer than this.", 10, 300, autoRange, function(v) autoRange = v end, { suffix = " studs", flag = "autoRange" }))
 UI:onUnload(letGo)
 
 -- === ZOMBIE ESP ===
@@ -473,13 +476,14 @@ local function drawZombies()
     end
 end
 local see = tabSee:addGroup("See Zombies", true)
-see:addToggle("See Zombies Through Walls", "Name, health and distance. Bosses are gold, health goes from green to red.", false, function(on)
+local seeSwitch = see:addToggle("See Zombies Through Walls", "Name, health and distance. Bosses are gold, health goes from green to red.", false, function(on)
     espOn = on
     drawZombies()
 end, "zombieEsp")
-see:addToggle("Outline", "A glow around the closest 25.", true, function(on) espGlow = on end, "zombieGlow")
-see:addToggle("Only Bosses", "Hides the normal zombies.", false, function(on) espBossOnly = on end, "bossOnly")
-see:addSlider("Distance", "Bosses are always shown.", 50, 1000, espRange, function(v) espRange = v end, { suffix = " studs", flag = "espRange" })
+UI:foldUnder(seeSwitch,
+    see:addToggle("Outline", "A glow around the closest 25.", true, function(on) espGlow = on end, "zombieGlow"),
+    see:addToggle("Only Bosses", "Hides the normal zombies.", false, function(on) espBossOnly = on end, "bossOnly"),
+    see:addSlider("Distance", "Bosses are always shown.", 50, 1000, espRange, function(v) espRange = v end, { suffix = " studs", flag = "espRange" }))
 UI:onUnload(function()
     for model in pairs(tags) do dropTag(model) end
 end)
@@ -640,14 +644,14 @@ local function normalSpeed()
     if hum and hum == speedHum and gameSpeed and hum.WalkSpeed == speed then hum.WalkSpeed = gameSpeed end
     gameSpeed, speedHum = nil, nil
 end
-walk:addToggle("Walk Speed", "Heavy guns don't slow you down.", false, function(on)
+local walkSwitch = walk:addToggle("Walk Speed", "Heavy guns don't slow you down.", false, function(on)
     if not on then normalSpeed() end
     speedOn = on
 end, "speedOn")
-walk:addSlider("Speed", "You walk at about 14 with a rocket launcher.", 10, 60, speed, function(v)
+UI:foldUnder(walkSwitch, walk:addSlider("Speed", "You walk at about 14 with a rocket launcher.", 10, 60, speed, function(v)
     if speedHum and speedHum.WalkSpeed == speed then speedHum.WalkSpeed = v end
     speed = v
-end, { flag = "speed", typeMax = 150 })
+end, { flag = "speed", typeMax = 150 }))
 UI:track(RunService.Heartbeat:Connect(function()
     if not speedOn then return end
     local _, hum = parts()
@@ -685,14 +689,14 @@ local function normalFov()
     if limits and oldMax and not table.isfrozen(limits) then limits.Max = oldMax end
     limits, gameFov = nil, nil
 end
-view:addToggle("Change Field of View", "Shows more around you. The game itself stops at 100.", false, function(on)
+local fovSwitch = view:addToggle("Change Field of View", "Shows more around you. The game itself stops at 100.", false, function(on)
     fovOn = on
     if on then setFov() else normalFov() end
 end, "fovOn")
-view:addSlider("Field of View", "Normal is 60.", 50, 120, fov, function(v)
+UI:foldUnder(fovSwitch, view:addSlider("Field of View", "Normal is 60.", 50, 120, fov, function(v)
     fov = v
     setFov()
-end, { suffix = "°", flag = "fov" })
+end, { suffix = "°", flag = "fov" }))
 UI:loop(1, setFov)
 UI:onUnload(function()
     if fovOn then normalFov() end
@@ -700,41 +704,7 @@ UI:onUnload(function()
 end)
 
 -- === TOOLS ===
-local tools = tabTools:addGroup("Tools", true)
-local antiAfk, reload = true, false
-tools:addToggle("Anti-AFK", "Roblox won't kick you for standing still.", true, function(on) antiAfk = on end, "antiAfk")
-UI:track(LocalPlayer.Idled:Connect(function()
-    if not antiAfk then return end
-    local vu = game:GetService("VirtualUser")
-    vu:CaptureController()
-    vu:ClickButton2(Vector2.new())
-end))
-tools:addToggle("Start Again After a Hop", "Turn on if this hub is not in your executor's AutoExec folder.", false, function(v) reload = v end, "reload")
-local function travel(how, opts)
-    local ok, src = pcall(download, HOP_URL)
-    local fn = ok and loadstring(src)
-    if not fn then return UI:notify("Could not hop", "The hop helper did not download. Try again.", "danger") end
-    opts.autoExecUrl = reload and HUB_URL or nil
-    UI:notify("Leaving", how == "rejoin" and "Joining this server again..." or "Looking for a server...", "info")
-    local went, why = fn()[how](opts)
-    if not went then UI:notify("Could not hop", tostring(why), "danger") end
-end
-tools:addButtonRow("Join Another Server", "Quiet has the fewest players.", {
-    { text = "Quiet", style = "accent", callback = function() travel("hop", { sort = "smallest" }) end },
-    { text = "Random", callback = function() travel("hop", { sort = "random" }) end },
-})
-tools:addButton("Join This Server Again", "Fixes most stuck games.", "Rejoin", function() travel("rejoin", {}) end)
-tools:addButton("Default Hub", "Opens next to this one: auto-rejoin, staff alerts, FPS limit and more.", "Open", function()
-    if shared then
-        local opened, why = shared.openDefault()
-        if not opened then UI:notify("Could not open", "The default hub " .. why, "danger") end
-        return
-    end
-    local ok, src = pcall(function() return game:HttpGet(DEFAULT_HUB, true) end)
-    local fn = ok and loadstring(src, "=Yoki")
-    if not fn then return UI:notify("Could not open", "The default hub did not download. Try again.", "danger") end
-    fn()
-end)
+kit.tools(tabTools:addGroup("Tools", true))
 
 tabSettings:addSettingsPreset()
 UI:applyAutoLoad()
