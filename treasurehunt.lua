@@ -32,7 +32,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Treasure Hunt",
     subtitle     = "Digs, sells and rebirths for you",
-    version      = "v1.16",
+    version      = "v1.17",
     glyph        = "T",
     theme        = "obsidian",
     configFolder = "TreasureHuntSimulator",
@@ -622,9 +622,16 @@ local function useBest() -- something better that you own already
     end
 end
 
+-- A rebirth takes all your coins, so crates for coins are bought right before one: that is when you have the most
+function zone.spendFirst() -- true when it bought something, so the rebirth has to wait for new coins
+    local buy = zone.buyFirst
+    zone.buyFirst = nil
+    return buy ~= nil and buy() == true
+end
 local function rebirth()
     local before, cost = me.rebirths, rebirthCost()
     if me.coins < cost or (failed.rebirth or 0) > os.clock() then return false end
+    if zone.spendFirst() then return false end
     doing = "Rebirth"
     Events.Rebirth:FireServer()
     if waitFor(4, function() return me.rebirths > before end) then
@@ -1188,6 +1195,7 @@ end
         if last and os.clock() - last[1] < 0.09 then task.wait(0.09 - (os.clock() - last[1])) end
     end
     local function rebirthNow()
+        if zone.spendFirst() then return back() end
         doing = "Rebirth"
         local before, t = me.rebirths, os.clock()
         Events.Rebirth:FireServer()
@@ -1534,7 +1542,18 @@ toggle(crates, "Buy and Open", "Spends rubies or coins, never Robux.", "buyCrate
 if #crateNames > 0 then
     crates:addDropdown("Which Crate", "The price is in rubies, unless it says coins.", crateNames, 1, function(_, i) pick = i or pick end, "crate")
 end
-crates:addDropdown("Crate Goal", "While Buy and Open is on, this picks the crate and stops when you have it.", goalNames, 1, function(_, i) goal = i or goal end, "crateGoal")
+zone.second = 0
+function zone.picked() -- the crates you chose: one, or two at the same time
+    local list = { forSale[pick] }
+    if forSale[zone.second] and zone.second ~= pick then table.insert(list, forSale[zone.second]) end
+    return list
+end
+if #crateNames > 0 then
+    local names = table.clone(crateNames)
+    table.insert(names, 1, "None")
+    crates:addDropdown("Second Crate", "Bought and opened at the same time, for example hats next to skins.", names, 1, function(_, i) zone.second = (i or 1) - 1 end, "crate2")
+end
+crates:addDropdown("Crate Goal", "While Buy and Open is on, this picks one crate and stops when you have it.", goalNames, 1, function(_, i) goal = i or goal end, "crateGoal")
 local goalInfo = crates:addBanner("No goal. Buys the crate you picked.", "info")
 on.batch = 25
 do
@@ -1562,6 +1581,95 @@ toggle(crates, "Open the Ones I Have", "Opens every crate you already own, one b
 local crateInfo = crates:addStatGrid({
     { id = "rubies", label = "Rubies", value = "-" }, { id = "own", label = "Unopened crates", value = "-" }, { id = "opened", label = "Opened now", value = "0" },
 }, 3)
+-- Many crates at once, to open later or while Auto Rebirth runs: a rebirth leaves them alone
+do
+    local stock = tabCrates:addGroup("Stock Up", true)
+    local amount, busyBuying = 1000, false
+    local function canPay(crate, parts_) -- how many you can buy without going under what you keep, when the money is for so many crates
+        local pays = crate.rubies and (me.rubies - keep) / crate.rubies or (me.coins - keepCoins) / crate.coins
+        return math.max(0, math.floor(pays / (parts_ or 1)))
+    end
+    local function plan(list, amount_) -- how many of each. Two crates share the money evenly
+        local out = {}
+        for i, crate in ipairs(list) do
+            local parts_ = 0
+            for _, other in ipairs(list) do if (other.rubies ~= nil) == (crate.rubies ~= nil) then parts_ += 1 end end
+            out[i] = math.min(amount_, canPay(crate, parts_))
+        end
+        return out
+    end
+    local function buyMany(list, amount_, quiet_) -- true when you got some
+        local since = os.clock()
+        while busyBuying do
+            if os.clock() - since > 20 or not UI:isAlive() then return false end
+            task.wait(0.1)
+        end
+        busyBuying = true
+        poll()
+        local names, total = {}, 0
+        for i, count in ipairs(plan(list, amount_)) do
+            local crate, got = list[i], 0
+            while got < count and UI:isAlive() do
+                local before = tonumber(me.raw[crate[2]]) or 0
+                local now = math.min(1000, count - got, canPay(crate))
+                if now < 1 then break end
+                for at = 0, now - 1, 100 do -- the game allows 100 in one go, but takes ten of those at the same time
+                    Events.BuyCrate:FireServer(crate.obj, LocalPlayer.Name, math.min(100, now - at))
+                end
+                -- half is enough: some may be opened in the meantime
+                if not waitFor(4, function() return (tonumber(me.raw[crate[2]]) or 0) >= before + now / 2 end) then break end
+                got += now
+            end
+            if got > 0 then
+                total += got
+                table.insert(names, got .. "x " .. crate.title)
+            end
+        end
+        busyBuying = false
+        if not UI:isAlive() then return false end
+        if total > 0 then
+            UI:log("Bought " .. table.concat(names, " and "), "success")
+            if not quiet_ then UI:notify("Bought " .. total .. " crates", table.concat(names, " and ") .. ".", "success") end
+        elseif not quiet_ then
+            UI:notify("Nothing bought", "The game did not give you any crates. Check what you can pay and try again.", "warning")
+        end
+        return total > 0
+    end
+    function zone.stockUp(list, amount_, quiet_, wanted) -- waits for the moment before a rebirth
+        zone.buyFirst = zone.buyFirst or function() return (not wanted or wanted()) and buyMany(list, amount_, quiet_) end
+    end
+    zone.shares = plan
+    stock:addNumberBox("How Many to Buy", "Of each crate you picked, in hundreds. Fewer when you can't pay for all.", 100, 10000, amount, function(v) amount = math.floor(v) end, { step = 100, flag = "stockCount" })
+    stock:addButton("Buy Now", "The crates picked above. Asks first only when it costs rubies.", "Buy", function()
+        local list = zone.picked()
+        if not (ready and me and #list > 0) then return UI:notify("Can't buy yet", "Your numbers have not loaded. Try again in a moment.", "warning") end
+        if busyBuying then return UI:notify("Still buying", "Wait until the last ones are in.", "info") end
+        local forCoins, forRubies = {}, {}
+        for _, crate in ipairs(list) do table.insert(crate.coins and forCoins or forRubies, crate) end
+        local function most(some) return math.max(0, table.unpack(plan(some, amount))) end
+        if #forRubies > 0 then
+            if most(forRubies) < 1 then
+                UI:notify("Not enough rubies", "Keep Rubies counts too.", "warning")
+            else
+                local names, cost = {}, 0
+                for i, count in ipairs(plan(forRubies, amount)) do
+                    if count > 0 then table.insert(names, count .. "x " .. forRubies[i].title) end
+                    cost += count * forRubies[i].rubies
+                end
+                UI:confirm("Buy crates?", ("%s for %s rubies."):format(table.concat(names, " and "), short(cost)), function() buyMany(forRubies, amount) end, { confirmText = "Buy" })
+            end
+        end
+        if #forCoins == 0 then return end
+        if rebirthing() and on.dig then
+            zone.buyFirst = nil
+            zone.stockUp(forCoins, amount)
+            return UI:notify("Buying before your next rebirth", "That is when you have the most coins. This one rebirth takes a bit longer.", "info", 6)
+        end
+        if most(forCoins) < 1 then return UI:notify("Not enough coins", "Keep Coins counts too.", "warning") end
+        buyMany(forCoins, amount)
+    end)
+    stock:addBanner("Your crates stay when you rebirth. To open them meanwhile, turn on Open the Ones I Have.", "info")
+end
 local opened, lastPrize, openTimes, rareDrops = 0, nil, {}, {}
 local checkRare
 do
@@ -1609,7 +1717,11 @@ do
             for _, c in ipairs(spin) do if pcall(function() c:Disable() end) then table.insert(calm.list, c) end end
             for _, c in ipairs(menu) do if pcall(function() c:Disable() end) then table.insert(calm.list, c) end end
             calm.menu = menu
-            return #spin > 0 and #menu > 0 and #calm.list == #spin + #menu
+            if #spin == 0 then -- after a respawn the game can be without its animation: then there is nothing to skip
+                local ok, all = pcall(function() return #getconnections(Events.ReceiveOpenCrate.OnClientEvent) end)
+                if not ok or all ~= 1 then return false end -- 1 is this hub
+            end
+            return #menu > 0 and #calm.list == #spin + #menu
         end
         function calm.draw()
             for _, c in ipairs(calm.menu or {}) do pcall(function() c:Fire() end) end
@@ -1640,48 +1752,77 @@ do
         end
         if #calm.list > 0 and os.clock() - calm.last > 1.5 then calm.stop() calm.draw() end
         if os.clock() < crateRest or not (on.buyCrates or on.openCrates) then return end
-        local open
-        local wanted = nil
+        local function own_(c) return tonumber(me.raw[c[2]]) or 0 end
+        local wants, opens = {}, {}
         if on.buyCrates then
-            if goal > 1 then wanted = aim else wanted = forSale[pick] end
+            if goal > 1 then wants = { aim } else wants = zone.picked() end
         end
-        if wanted and (tonumber(me.raw[wanted[2]]) or 0) > 0 then open = wanted end
-        local pays = 0 -- how many you can buy without going under what you keep
-        if wanted and not open then
+        local needs = {}
+        for _, c in ipairs(wants) do if own_(c) == 0 then table.insert(needs, c) end end
+        if #needs > 0 then
             poll() -- fresh numbers: a rebirth or a shovel may just have cost you something
             if not on.buyCrates then return end
-            pays = math.floor(wanted.rubies and (me.rubies - keep) / wanted.rubies or (me.coins - keepCoins) / wanted.coins)
-            pays = math.min(pays, goal > 1 and math.min(10, on.batch) or on.batch) -- fewer for a goal, so little is left over when you reach it
-        end
-        if not open and pays > 0 then
-            local before = tonumber(me.raw[wanted[2]]) or 0
-            Events.BuyCrate:FireServer(wanted.obj, LocalPlayer.Name, pays)
-            if not waitFor(3, function() return (tonumber(me.raw[wanted[2]]) or 0) > before end) then crateRest = os.clock() + 20 end
-            return
-        end
-        if not open and on.openCrates then
-            for _, c in ipairs(CRATES) do
-                if c.obj and (tonumber(me.raw[c[2]]) or 0) > 0 then open = c break end
+            local counts, bought = zone.shares(wants, goal > 1 and math.min(10, on.batch) or on.batch), false -- fewer for a goal, so little is left over when you reach it
+            local later = {}
+            for i, c in ipairs(wants) do
+                if c.coins and rebirthing() and on.dig then -- a lot at once, or it would take the coins for your shovel every round
+                    table.insert(later, c)
+                elseif own_(c) == 0 and counts[i] > 0 then
+                    Events.BuyCrate:FireServer(c.obj, LocalPlayer.Name, counts[i])
+                    if not waitFor(3, function() return own_(c) > 0 end) then crateRest = os.clock() + 20 return end
+                    bought = true
+                end
             end
+            if #later > 0 then
+                local p, q = pick, zone.second
+                zone.stockUp(later, 1000, true, function()
+                    if not (on.buyCrates and pick == p and zone.second == q and goal == 1) then return false end
+                    for _, c in ipairs(later) do if own_(c) == 0 then return true end end
+                    return false -- they came in with the last purchase
+                end)
+            end
+            if bought then return end
         end
-        if not open then return end
-        local before = tonumber(me.raw[open[2]]) or 0
-        local flag = wanted and "buyCrates" or "openCrates"
-        local sentNow, began = 0, os.clock()
-        local gap = calm.start() and 0.05 or 0.1
-        for _ = 1, math.min(before, on.batch) do -- one by one is all the server takes, but it keeps up with twenty a second
-            if not (on[flag] and UI:isAlive()) then break end
-            Events.SendOpenCrate:FireServer(open.obj)
-            sentNow += 1
-            repeat task.wait() until os.clock() - began >= sentNow * gap
+        for _, c in ipairs(wants) do if own_(c) > 0 then table.insert(opens, c) end end
+        local flag = #opens > 0 and "buyCrates" or "openCrates"
+        if #opens == 0 and on.openCrates then -- one kind of skin crate and one kind of hat crate together
+            local skin, hat
+            for _, c in ipairs(CRATES) do
+                if c.obj and own_(c) > 0 then
+                    if c[1]:find("Hat") then hat = hat or c else skin = skin or c end
+                end
+            end
+            if skin then table.insert(opens, skin) end
+            if hat then table.insert(opens, hat) end
+        end
+        if #opens == 0 then return end
+        local before, sent_, sentNow, began, openedBefore = {}, {}, 0, os.clock(), opened
+        for i, c in ipairs(opens) do before[i], sent_[i] = own_(c), 0 end
+        local gap = calm.start() and 0.025 or 0.1
+        for n = 1, on.batch do -- one by one is all the server takes, but it keeps up with forty a second
+            local any = false
+            for i, c in ipairs(opens) do
+                if n <= before[i] and on[flag] and UI:isAlive() then
+                    any = true
+                    Events.SendOpenCrate:FireServer(c.obj)
+                    sent_[i] += 1
+                    sentNow += 1
+                    while os.clock() - began < sentNow * gap do task.wait() end
+                end
+            end
+            if not any then break end
         end
         calm.last = os.clock()
         if sentNow == 0 then return end
-        local took = waitFor(3, function() return (tonumber(me.raw[open[2]]) or 0) <= before - sentNow end)
+        local took = waitFor(3, function()
+            if opened - openedBefore >= sentNow then return true end -- new ones may have come in meanwhile, so count the prizes too
+            for i, c in ipairs(opens) do if own_(c) > before[i] - sent_[i] then return false end end
+            return true
+        end)
         calm.last = os.clock()
         if #calm.list > 0 then calm.draw() end
         if took then
-            UI:log(("Opened %dx %s"):format(sentNow, open.title), "success")
+            for i, c in ipairs(opens) do UI:log(("Opened %dx %s"):format(sent_[i], c.title), "success") end
         else
             crateRest = os.clock() + 10
         end
