@@ -322,14 +322,28 @@ function M:SetAttribute(k, v) local a = rawget(self, "_a"); if not a then a = {}
 function M:GetAttribute(k) local a = rawget(self, "_a"); return a and a[k] or nil end
 
 ---------------------------------------------------------------- text
-local function codes(s) local o = {}; for _, c in utf8.codes(s) do table.insert(o, c) end; return o end
+-- Widths are remembered: a hub shows the same texts frame after frame, and measuring them again took half of the test time
+local units, wrapped = {}, {} -- font name -> text -> width in font units; font name -> text -> size and room -> lines
+local function known(all, font)
+    local mine = all[font.Name]
+    if not mine then mine = {}; all[font.Name] = mine end
+    return mine
+end
 local function textW(s, font, size)
-    local f = WIDTHS[font.Name] or WIDTHS.BuilderSans
-    local w = 0
-    for _, c in ipairs(codes(s)) do w += f[c] or 550 end
+    local f, mine = WIDTHS[font.Name] or WIDTHS.BuilderSans, known(units, font)
+    local w = mine[s]
+    if not w then
+        w = 0
+        for _, c in utf8.codes(s) do w += f[c] or 550 end
+        mine[s] = w
+    end
     return w / f.line * size
 end
 local function wrapLines(s, font, size, maxW)
+    local mine, key = known(wrapped, font), size * 1e5 + maxW
+    local seen = mine[s]
+    if not seen then seen = {}; mine[s] = seen end
+    if seen[key] then return seen[key] end
     local n = 0
     for _, para in ipairs(string.split(s, "\n")) do
         local cur = ""
@@ -339,6 +353,7 @@ local function wrapLines(s, font, size, maxW)
             if cur ~= "" and textW(try, font, size) > maxW + 0.01 then n += 1; cur = word else cur = try end
         end
     end
+    seen[key] = n
     return n
 end
 measureText = textW

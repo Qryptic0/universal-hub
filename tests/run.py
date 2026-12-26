@@ -140,8 +140,12 @@ def main():
     jobs = [(f, lambda f=f: check_hub(f, exe)) for f in files]
     if not names:
         jobs.append(("the loader and the kit", lambda: check_loader(exe)))
-    with concurrent.futures.ThreadPoolExecutor(4) as pool:
-        for (file, _), (fine, text) in zip(jobs, pool.map(lambda job: job[1](), jobs)):
+    # Half of the cores, so the computer stays usable. The longest scripts start first, or the last one keeps everybody waiting
+    size = lambda file: os.path.getsize(os.path.join(ROOT, file)) if os.path.exists(os.path.join(ROOT, file)) else 0
+    with concurrent.futures.ThreadPoolExecutor(max(4, (os.cpu_count() or 4) // 2)) as pool:
+        answers = {file: pool.submit(job) for file, job in sorted(jobs, key=lambda job: -size(job[0]))}
+        for file, _ in jobs:
+            fine, text = answers[file].result()
             failed += not fine
             print(f"{'ok  ' if fine else 'FAIL'} {file}")
             lines = [l for l in text.splitlines() if l.strip()]
