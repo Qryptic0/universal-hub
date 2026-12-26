@@ -18,7 +18,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Yoki",
     subtitle     = "Any game",
-    version      = "v1.19",
+    version      = "v1.20",
     glyph        = "Y",
     configFolder = "UniversalHub",
     perPlace     = true, -- a speed that is fine in one game can get you kicked in another
@@ -98,32 +98,78 @@ local tabSettings = UI:addTab("Settings", catMisc, { icon = "gear" })
 -- === MOVEMENT ===
 local walk = tabMove:addGroup("Speed and Jump", true)
 local speedOn, speed, jumpOn, jump, airJump = false, 32, false, 100, false
-local speedKeep, jumpKeep = override(), override()
+-- Walk Speed, Jump Power and Game Speed change the same numbers, so one place writes them. pace.held remembers
+-- what the game wants meanwhile, also when it changes that itself (a sprint, a freeze), and puts that back.
+local pace = { on = false, times = 2, held = {}, tracks = {} }
+function pace.write(obj, prop, forced, factor)
+    local h = pace.held[prop]
+    if not h or h.obj ~= obj then h = { obj = obj, base = obj[prop] } pace.held[prop] = h end
+    if h.wrote ~= nil and obj[prop] ~= h.wrote then h.base = obj[prop] end
+    local want = (forced or h.base) * factor
+    if obj[prop] ~= want then obj[prop] = want end
+    h.wrote = obj[prop] -- read back: Roblox rounds it
+end
+function pace.free(prop)
+    local h = pace.held[prop]
+    pace.held[prop] = nil
+    if h then pcall(function() if h.obj[prop] == h.wrote then h.obj[prop] = h.base end end) end
+end
 switches.speedOn = walk:addToggle("Walk Speed", "Keeps your speed at the number below.", false, function(on)
     speedOn = on
-    if not on then speedKeep.restore() end
+    pace.tick()
 end, "speedOn")
 UI:foldUnder(switches.speedOn, walk:addSlider("Speed", "Most games start at 16.", 16, 300, speed, function(v) speed = v end, { flag = "speed" }))
 local jumpSwitch = walk:addToggle("Jump Power", "Keeps your jump at the number below.", false, function(on)
     jumpOn = on
-    if not on then jumpKeep.restore() end
+    pace.tick()
 end, "jumpOn")
 UI:foldUnder(jumpSwitch, walk:addSlider("Power", "Most games start at 50.", 50, 500, jump, function(v) jump = v end, { flag = "jump" }))
 switches.airJump = walk:addToggle("Jump in the Air", "Jump again as often as you like.", false, function(on) airJump = on end, "airJump")
 
-UI:track(RunService.Heartbeat:Connect(function()
-    if not (speedOn or jumpOn) then return end
-    local _, hum = parts()
-    if not hum then return end
-    if speedOn then speedKeep.set(hum, "WalkSpeed", speed) end
-    if jumpOn then
-        if hum.UseJumpPower then
-            jumpKeep.set(hum, "JumpPower", jump)
-        else -- the same jump, written as a height
-            jumpKeep.set(hum, "JumpHeight", jump * jump / (2 * math.max(workspace.Gravity, 1)))
+-- Time that runs twice as fast: speeds times two and gravity times four, so jumps stay as high and as far
+local paceSwitch = walk:addToggle("Game Speed", "Walking, jumping, falling and your animations, all faster or slower. The server keeps its own time.", false, function(on)
+    pace.on = on
+    pace.tick()
+end, "gameSpeed")
+UI:foldUnder(paceSwitch, walk:addSlider("Times", "1 is normal, below 1 is slow motion.", 0.3, 5, pace.times, function(v) pace.times = v end, { step = 0.1, suffix = "x", flag = "gameSpeedTimes" }))
+function pace.animate(hum, times) -- the game sets the speed of walking itself, from how fast you go
+    local animator = hum and hum:FindFirstChildOfClass("Animator")
+    local playing = {}
+    for _, track in ipairs(times ~= 1 and animator and animator:GetPlayingAnimationTracks() or {}) do
+        if track.Priority ~= Enum.AnimationPriority.Core and track.Priority ~= Enum.AnimationPriority.Movement then
+            local t = pace.tracks[track] or { base = track.Speed }
+            if t.wrote and math.abs(track.Speed - t.wrote) > 0.001 then t.base = track.Speed end
+            if math.abs(track.Speed - t.base * times) > 0.001 then track:AdjustSpeed(t.base * times) end
+            t.wrote = track.Speed
+            playing[track] = t
         end
     end
+    for track, t in pairs(pace.tracks) do
+        if not playing[track] then pcall(function() track:AdjustSpeed(t.base) end) end
+    end
+    pace.tracks = playing
+end
+function pace.tick()
+    local _, hum = parts()
+    local times = pace.on and pace.times or 1
+    if pace.on then pace.write(workspace, "Gravity", nil, times * times) else pace.free("Gravity") end
+    if hum and (speedOn or pace.on) then pace.write(hum, "WalkSpeed", speedOn and speed or nil, times) else pace.free("WalkSpeed") end
+    if hum and (jumpOn or pace.on) and hum.UseJumpPower then
+        pace.write(hum, "JumpPower", jumpOn and jump or nil, times)
+    else pace.free("JumpPower") end
+    if hum and jumpOn and not hum.UseJumpPower then -- the same jump, written as a height
+        local gravity = pace.held.Gravity and pace.held.Gravity.base or workspace.Gravity
+        pace.write(hum, "JumpHeight", jump * jump / (2 * math.max(gravity, 1)), 1)
+    else pace.free("JumpHeight") end
+    if pace.on or next(pace.tracks) then pcall(pace.animate, hum, times) end
+end
+UI:track(RunService.Heartbeat:Connect(function()
+    if speedOn or jumpOn or pace.on then pace.tick() end
 end))
+UI:onUnload(function()
+    speedOn, jumpOn, pace.on = false, false, false
+    pace.tick()
+end)
 UI:track(UserInputService.JumpRequest:Connect(function()
     if not airJump then return end
     local _, hum = parts()
@@ -1104,7 +1150,7 @@ do
         end
     end, "lowGraphics")
     UI:loop(30, function()
-        for _, keep in ipairs({ lowKeep, speedKeep, jumpKeep, clipKeep, quickKeep }) do keep.forgetGone() end
+        for _, keep in ipairs({ lowKeep, clipKeep, quickKeep }) do keep.forgetGone() end
     end)
 end
 
