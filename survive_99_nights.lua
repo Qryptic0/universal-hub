@@ -42,7 +42,7 @@
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local shared = env._UniversalHub -- set by hub.lua, which keeps a copy of every download for when GitHub is down
 local function download(url) return shared and shared.get(url) or game:HttpGet(url, true) end
-local CoolGUI = loadstring(download("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.13/library.lua"))()
+local CoolGUI = loadstring(download("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.14/library.lua"))()
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -54,7 +54,7 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Survive 99 Nights",
     subtitle     = "Yoki",
-    version      = "v1.9",
+    version      = "v1.10",
     glyph        = "9",
     theme        = "obsidian",
     configFolder = "Survive99Nights",
@@ -272,6 +272,7 @@ function P.kid(id)
     return nil
 end
 function P.isHome(id)
+    if P.home[id] then return true end
     local kid = P.kid(id)
     if kid and kid:GetAttribute("Lost") == false then P.home[id] = true end -- nil: not loaded yet
     return P.home[id] == true
@@ -869,7 +870,10 @@ function F.spots() -- one place per tree, the inner layer first
     spots, spotsFor, spotAt = list, key, where
     return spots
 end
-local wallAt = setmetatable({}, { __mode = "k" }) -- where a tree stands, so it is only looked up once
+local wallAt = {} -- where a tree stands, so it is only looked up once. Not a weak table: Roblox empties those while the trees still stand
+UI:loop(30, function()
+    for tree in pairs(wallAt) do if not tree.Parent then wallAt[tree] = nil end end
+end)
 local function wallSpots(tree)
     if not wallAt[tree] then wallAt[tree] = cell(flat((G.pos(tree) or Vector3.new(1e5, 0, 0)) - G.home())) end
     return spotAt[wallAt[tree]]
@@ -1626,7 +1630,7 @@ do
         env.writefile(FILE, "off")
     end)
     local groupRunD = tabDiamonds:addGroup("Diamond Run", true)
-    local runRow = kit.toggle(groupRunD, "Diamond Run", "Starts new matches until one has a Stronghold. Needs Load the Whole Map. Then it plays Run It All there and raids the Stronghold every time it opens. Only when you are alone, and never on a run past day 1.", "diamondRun", false, function(is)
+    kit.toggle(groupRunD, "Diamond Run", "Starts new matches until one has a Stronghold. Needs Load the Whole Map. Then it plays Run It All there and raids the Stronghold every time it opens. Only when you are alone, and never on a run past day 1.", "diamondRun", false, function(is)
         if not is then save(false) state.again = false end
     end)
     local runInfo = groupRunD:addLabel("Diamonds: -")
