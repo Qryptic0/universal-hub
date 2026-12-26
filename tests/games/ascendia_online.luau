@@ -6,7 +6,7 @@ local LP = Players.LocalPlayer
 CLASS.Vector3Value = { Value = Vector3.new() }
 ISA.ValueBase.Vector3Value = 1
 
-GAME = { asked = {}, casts = {}, dodges = 0, hits = 0, blocked = 0, xp = 0, killed = {}, settings = { AutoM1 = false, AutoSkills = false, AutoOpenChests = false }, sets = {},
+GAME = { asked = {}, casts = {}, dodges = 0, hits = 0, blocked = 0, xp = 0, killed = {}, settings = { AutoM1 = false, AutoSkills = false, AutoOpenChests = false, ItemMagnet = false, AutoSkillsStamina = "" }, sets = {},
     cooldown = 0, parryTill = 0, safeTill = 0, stamina = 1, owned = { Parry = true }, heals = 0, sprints = 0 }
 local function me() return LP.Character and LP.Character:FindFirstChild("HumanoidRootPart") end
 local function serverNow() return workspace:GetServerTimeNow() end
@@ -15,6 +15,22 @@ local function serverNow() return workspace:GetServerTimeNow() end
 function M:Raycast(from, along)
     if along.Y < 0 and math.abs(along.Y) > math.abs(along.X) + math.abs(along.Z) then return { Position = Vector3.new(from.X, 0, from.Z) } end
     return nil
+end
+-- You can't stand inside the quest board
+local create = M.CreatePath
+function M:CreatePath()
+    local path = create(self)
+    local compute = path.ComputeAsync
+    function path:ComputeAsync(a, b)
+        compute(self, a, b)
+        if (Vector3.new(b.X, 0, b.Z) - Vector3.new(0, 0, -200)).Magnitude < 5 then path.Status = Enum.PathStatus.NoPath end
+    end
+    return path
+end
+getgenv().fireproximityprompt = function(prompt)
+    local chest = prompt.Parent.Parent
+    GAME.prompts = (GAME.prompts or 0) + 1
+    if (prompt.Parent.CFrame.Position - me().CFrame.Position).Magnitude <= 12 then chest:SetAttribute("OpenedAt", serverNow()) end
 end
 local going = nil
 function M:Move(dir) going = dir end
@@ -73,17 +89,20 @@ Q = module("Data", "Quests", {
     MaxActive = 3, TierOrder = { "F", "C", "B", "A", "S" }, Floor = 1,
     Definitions = {
         SlimeSweep = quest("Slime Sweep", "Slime", 4, 1, "F"), BoarTrouble = quest("Boar Trouble", "Boar", 4, 1, "F"), BoarBane = quest("Boar Bane", "Boar", 6, 4, "C"),
+        FarBoars = quest("Far Boars", "Boar", 3, 1, "S"), FarWolves = quest("Far Wolves", "Wolf", 3, 1, "S"), FarSlimes = quest("Far Slimes", "Slime", 3, 1, "S"),
         GhostLights = quest("Ghost Lights", "Ghost", 3, 1, "S"), Masks = quest("Masks", "Shaman", 3, 5, "S"),
         CrabHunt = quest("Crab Hunt", "Crab", 4, 14, "A"), Deep = quest("Deep Trouble", "SeaMonster", 3, 4, "S"), Elder = quest("The Elder", "Kodo", 1, 5, "S", { Miniboss = true }),
     },
-    Boards = { Town = { Name = "Town Square" } },
-    BoardModels = function() return GAME.noBoard and {} or { Town = GAME.board } end,
-    Offers = function() return { "SlimeSweep", "BoarTrouble", "BoarBane", "CrabHunt", "Deep", "Elder", "GhostLights", "Masks" } end,
+    Boards = { Town = { Name = "Town Square", Mobs = { "Slime", "Boar", "Wolf" } }, Far = { Name = "Far Board", Mobs = { "Crab" } } },
+    BoardModels = function() return { Town = GAME.board, Far = GAME.farBoard } end,
+    Offers = function(_, id) return id == "Far" and { "FarBoars", "FarWolves", "FarSlimes" } or { "SlimeSweep", "BoarTrouble", "BoarBane", "CrabHunt", "Deep", "Elder", "GhostLights", "Masks" } end,
     Window = function(t) return math.floor(t / 900) end, SecondsLeft = function(t) return 900 - t % 900 end, OnThisFloor = function() return true end,
 })
 
 -- The game's own controls ----------------------------------------------------------------------------
 module("Controllers", "Settings", { Get = function(key) return GAME.settings[key] end, Set = function(key, v) GAME.settings[key] = v table.insert(GAME.sets, key .. "=" .. tostring(v)) end })
+module("Controllers", "AutoFarm", { Usable = function() return { "RapidThrusts", "Stand" } end })
+module("Data", "Skills", { Get = function(id) return id == "RapidThrusts" and { Stamina = 0.45 } or {} end })
 module("Controllers", "Skills", {
     Has = function(id) return GAME.owned[id] == true end,
     GetCooldown = function(id) return id == "Parry" and math.max(0, GAME.cooldown - os.clock()) or 0 end,
@@ -154,6 +173,7 @@ local mobs = make("Folder", "Mobs", bodies)
 local board = make("Model", "QuestBoard", workspace)
 make("Part", "HumanoidRootPart", board, { CFrame = CFrame.new(0, 0, -200) })
 GAME.board = setmetatable({}, { __index = function(_, k) if k == "GetPivot" then return function() return CFrame.new(0, 0, -200) end end return board[k] end })
+GAME.farBoard = { GetPivot = function() return CFrame.new(1500, 0, 0) end }
 local places = { Slime = { { -150, -60 } }, Boar = { { 60, 0 }, { 200, 40 } }, Wolf = { { 0, 1200 } }, Crab = { { -500, 0 } }, SeaMonster = { { 20, 20 } }, Kodo = { { 25, 30 } }, Ghost = { { 200, -120 } }, Shaman = { { 0, -6000 } } }
 local areas = make("Folder", "QuestAreas", RS)
 for id, list in pairs(places) do
@@ -339,6 +359,67 @@ function GAME_TEST(UI, check)
     GAME.owned.KiHeal = nil
     off()
 
+    -- chests and drops
+    put(60, 0)
+    local chests = make("Folder", "QuestChests", workspace)
+    local function chest(owner, x)
+        local m = make("Model", "QuestChest", chests)
+        m:SetAttribute("OwnerUserId", owner)
+        m:SetAttribute("SpawnedAt", serverNow() - 30)
+        make("ProximityPrompt", "QuestChestPrompt", make("Part", "Root", m, { CFrame = CFrame.new(x, 3, 100) }))
+        return m
+    end
+    local function drop(owner, x)
+        local f = make("Folder", "ItemDrop", workspace)
+        local p = make("Part", "Part", f, { CFrame = CFrame.new(x, 1, 50) })
+        make("TextLabel", "TextLabel", make("BillboardGui", "BillboardGui", p), { Text = owner .. " (25s)" })
+        return f
+    end
+    LP.DisplayName = "Somebody" -- the labels use the username
+    local myChest, theirChest, myDrop, theirDrop = chest(LP.UserId, 120), chest(77, 20), drop(LP.Name, 90), drop("Somebody", 30)
+    local tookAt, otherAt = 1e9, 1e9
+    UI:setFlag("autoFarm", true)
+    for _ = 1, 60 do
+        run(0.5)
+        if myDrop.Parent and away(90, 50) < 3 then myDrop:Destroy() tookAt = 0 end
+        otherAt = math.min(otherAt, away(30, 50))
+        if myChest:GetAttribute("OpenedAt") and tookAt == 0 then break end
+    end
+    check("loot: the game's own chest opener and magnet are on", GAME.settings.AutoOpenChests == true and GAME.settings.ItemMagnet == true)
+    check("loot: opens your chest", myChest:GetAttribute("OpenedAt") ~= nil and GAME.prompts == 1, GAME.prompts)
+    check("loot: takes your drop", tookAt == 0)
+    check("loot: leaves other players' things", theirChest:GetAttribute("OpenedAt") == nil and otherAt > 3, otherAt)
+    before = kills("Boar")
+    run(15)
+    check("loot: farms on afterwards", kills("Boar") > before)
+    off()
+    check("loot off: your settings are back", GAME.settings.AutoOpenChests == false and GAME.settings.ItemMagnet == false)
+    chests:Destroy()
+    theirDrop:Destroy()
+
+    -- a sprint you started yourself
+    GAME.stamina = 0.1
+    LP.Character:SetAttribute("Sprinting", true)
+    UI:setFlag("autoFarm", true)
+    run(2.5)
+    check("farm: keeps stamina for a parry", LP.Character:GetAttribute("Sprinting") == false)
+    check("farm: skills only wait when you parry or dodge", GAME.settings.AutoSkillsStamina == "")
+    UI:setFlag("autoParry", true)
+    run(1)
+    check("farm: skills leave stamina for a parry", GAME.settings.AutoSkillsStamina == "RapidThrusts:75", GAME.settings.AutoSkillsStamina)
+    off()
+    UI:setFlag("autoParry", false)
+    check("farm off: skills are as they were", GAME.settings.AutoSkillsStamina == "")
+    GAME.settings.AutoSkillsStamina = "Stand:20"
+    UI:setFlag("autoFarm", true)
+    UI:setFlag("autoParry", true)
+    run(4)
+    check("farm: your own stamina choice stays", GAME.settings.AutoSkillsStamina == "Stand:20", GAME.settings.AutoSkillsStamina)
+    off()
+    UI:setFlag("autoParry", false)
+    GAME.settings.AutoSkillsStamina = ""
+    GAME.stamina = 1
+
     -- attacks
     put(400, 400)
     local enemy = GAME.spawnMob("Wolf", 406, 400)
@@ -355,6 +436,11 @@ function GAME_TEST(UI, check)
         attack({ Duration = took }, took + 1.5)
         check(("parries an attack of %.1f s, with one try"):format(took), GAME.blocked == 1 and GAME.hits == 0 and #GAME.casts == 1, ("%d hits, %d tries"):format(GAME.hits, #GAME.casts))
     end
+    enemy.HumanoidRootPart.CFrame = CFrame.new(Vector3.new(406, 3, 400), Vector3.new(406, 3, 410)) -- looks past you, but the server sees it turn
+    attack({ Duration = 1, Radius = 3.5, Offset = CFrame.new(0, 0, 7) })
+    check("parries a bite next to you, it can still turn", #GAME.casts == 1, #GAME.casts)
+    attack({ Duration = 1, Radius = 3.5, Offset = CFrame.new(0, 0, 7), Unparryable = true })
+    enemy.HumanoidRootPart.CFrame = CFrame.new(406, 3, 400)
     attack({ Duration = 1, Radius = 2 })
     check("ignores what doesn't reach you", #GAME.casts == 0)
     attack({ Duration = 1, Unparryable = true })
@@ -393,6 +479,7 @@ function GAME_TEST(UI, check)
     local ids = {}
     for _, ask in ipairs(GAME.asked) do ids[ask.Id] = (ids[ask.Id] or 0) + 1 end
     check("quests: walks to the board and takes the right ones", #GAME.asked == 3 and ids.BoarBane == 1 and ids.BoarTrouble == 1 and ids.SlimeSweep == 1, #GAME.asked)
+    check("quests: no long walk to a board that is too hard", not shown("Far Board"))
     check("quests: one at a time", not GAME.double)
     check("quests: opens chests by itself", GAME.settings.AutoOpenChests == true)
     for _ = 1, 120 do
@@ -457,6 +544,7 @@ function GAME_TEST(UI, check)
     run(0.5)
     local look = me().CFrame.LookVector
     check("pvp: faces the target", look.X > 0.95 and LP.Character:FindFirstChildOfClass("Humanoid").AutoRotate == false, look.X)
+    run(0.8) -- it looks once a second
     check("pvp: warns you", shown("level 30. 25 levels above you, top build"))
     body:FindFirstChild("HumanoidRootPart").CFrame = CFrame.new(300, 3, 0)
     run(0.5)
@@ -508,7 +596,7 @@ function GAME_TEST(UI, check)
     UI:onUnload(function()
         task.delay(0.5, function()
             check("stops listening when closed", #handlers == 0, #handlers)
-            check("settings are back when closed", GAME.settings.AutoM1 == false and GAME.settings.AutoSkills == false and GAME.settings.AutoOpenChests == false)
+            check("settings are back when closed", GAME.settings.AutoM1 == false and GAME.settings.AutoSkills == false and GAME.settings.AutoOpenChests == false and GAME.settings.ItemMagnet == false)
         end)
     end)
 end
