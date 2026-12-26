@@ -9,8 +9,7 @@
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local shared = env._UniversalHub -- set by hub.lua, which keeps a copy of every download for when GitHub is down
 local function download(url) return shared and shared.get(url) or game:HttpGet(url, true) end
-local CoolGUI = loadstring(download("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.13/library.lua"))()
-local DEFAULT_HUB = "https://raw.githubusercontent.com/Qryptic0/yoki/main/universal.lua"
+local CoolGUI = loadstring(download("https://raw.githubusercontent.com/Qryptic0/cool-gui/refs/tags/v3.14/library.lua"))()
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -20,12 +19,13 @@ local LocalPlayer = Players.LocalPlayer
 local UI = CoolGUI.new({
     title        = "Fish Evolve",
     subtitle     = "Speed, food, combat and evolving",
-    version      = "v1.10",
+    version      = "v1.11",
     glyph        = "F",
     theme        = "obsidian",
     configFolder = "FishEvolve",
     toggleKey    = Enum.KeyCode.RightShift,
 })
+local kit = loadstring(download("https://raw.githubusercontent.com/Qryptic0/yoki/main/kit.lua"))()(UI)
 local catMain, catMisc = UI:addCategory("Main"), UI:addCategory("Misc")
 local tabFish = UI:addTab("Fish", catMain, { icon = "bolt" })
 local tabFood = UI:addTab("Food", catMain, { icon = "target" })
@@ -40,6 +40,7 @@ local speedOn, percent = false, 125
 local speed = tabFish:addGroup("Speed", true)
 local speedSwitch = speed:addToggle("Change Speed", "Right-click this switch to give it a key or mouse button.", false, function(on) speedOn = on end, "speedOn")
 local speedSlider = speed:addSlider("Swim Speed", "100% is normal. Double-click the number to type 10 to 1000.", 50, 300, percent, function(v) percent = v end, { step = 5, suffix = "%", flag = "speed", typeMin = 10, typeMax = 1000, typeStep = 0.5 })
+UI:foldUnder(speedSwitch, speedSlider)
 speed:addLabel("Works for every animal, also after you evolve or respawn. Walking on land stays at normal speed. Start low: a big jump is easier to notice, and the server may not accept it.")
 
 local Shared
@@ -71,8 +72,8 @@ end
 -- (Camera + 3). This goes in between, so the sky and the hiding of far away fish follow along.
 local viewOn, viewPercent, playing = false, 150, true
 local view = tabFish:addGroup("View", true)
-view:addToggle("Change Field of View", "Right-click this switch to give it a key or mouse button.", false, function(on) viewOn = on end, "fovOn")
-view:addSlider("Field of View", "Higher shows more sea. Double-click the number to type 10 to 1000.", 70, 300, viewPercent, function(v) viewPercent = v end, { step = 5, suffix = "%", flag = "fov", typeMin = 10, typeMax = 1000, typeStep = 0.5 })
+UI:foldUnder(view:addToggle("Change Field of View", "Right-click this switch to give it a key or mouse button.", false, function(on) viewOn = on end, "fovOn"),
+    view:addSlider("Field of View", "Higher shows more sea. Double-click the number to type 10 to 1000.", 70, 300, viewPercent, function(v) viewPercent = v end, { step = 5, suffix = "%", flag = "fov", typeMin = 10, typeMax = 1000, typeStep = 0.5 }))
 do
     local STEP = "FishEvolveView"
     local gameFov, myFov -- what the game wanted, and what this made of it
@@ -286,8 +287,8 @@ do
     auto:addSlider("Search Range", "How far away food may be.", 50, 400, range, function(v) range = v end, { step = 10, suffix = " studs", flag = "foodRange" })
     auto:addLabel("Goes up for air in time if your animal needs it. It is always off when the hub starts. Biting, boosting and evolving stay up to you.")
     local show = tabFood:addGroup("Best Food", true)
-    show:addToggle("Show Best Food", "Marks the food that gives you the most for the shortest swim.", true, function(on) marks = on end, "foodMarks")
-    show:addSlider("Markers", "How many to show at once.", 1, 10, markCount, function(v) markCount = v end, { step = 1, flag = "foodCount" })
+    UI:foldUnder(show:addToggle("Show Best Food", "Marks the food that gives you the most for the shortest swim.", true, function(on) marks = on end, "foodMarks"),
+        show:addSlider("Markers", "How many to show at once.", 1, 10, markCount, function(v) markCount = v end, { step = 1, flag = "foodCount" }))
     local numbers = tabFood:addGroup("Experience", true)
     local grid = numbers:addStatGrid({
         { id = "best", label = "Best Food", value = "-" },
@@ -588,8 +589,8 @@ do
     hunt:addSlider("Hunt Range", "How far away a target may be.", 40, 400, reach, function(v) reach = v end, { step = 10, suffix = " studs", flag = "huntRange" })
     hunt:addLabel("Boosting stays up to you. With Auto Eat on as well, it eats while there is nobody to hunt. Friends in your group are left alone.")
     local safe = tabCombat:addGroup("Escape", true)
-    safe:addToggle("Escape When Hurt", "Swims away from whoever can bite you, and stops hunting until you have healed.", false, function(on) escape = on end, "escape")
-    safe:addSlider("Escape Below", "Your health when it starts.", 10, 80, escapeAt, function(v) escapeAt = v end, { step = 5, suffix = "%", flag = "escapeAt" })
+    UI:foldUnder(safe:addToggle("Escape When Hurt", "Swims away from whoever can bite you, and stops hunting until you have healed.", false, function(on) escape = on end, "escape"),
+        safe:addSlider("Escape Below", "Your health when it starts.", 10, 80, escapeAt, function(v) escapeAt = v end, { step = 5, suffix = "%", flag = "escapeAt" }))
     local show = tabCombat:addGroup("Fight Info", true)
     show:addToggle("Show Fight Info", "Under animals near you: bites you need, and bites they need.", true, function(on) info = on end, "fightInfo")
     show:addLabel("Green: you win. Orange: close. Red: you lose. It counts health, damage and armor, not poison, grabs or other abilities.")
@@ -905,26 +906,7 @@ do
 end
 
 -- === TOOLS ===
-local tools = tabTools:addGroup("Tools", true)
-local antiAfk = true
-tools:addToggle("Anti-AFK", "Roblox won't kick you for standing still.", true, function(on) antiAfk = on end, "antiAfk")
-UI:track(LocalPlayer.Idled:Connect(function()
-    if not antiAfk then return end
-    local vu = game:GetService("VirtualUser")
-    vu:CaptureController()
-    vu:ClickButton2(Vector2.new())
-end))
-tools:addButton("Default Hub", "Opens next to this one: auto-rejoin, server hop, FPS limit, Record Actions and Copy Prompt.", "Open", function()
-    if shared then
-        local opened, why = shared.openDefault()
-        if not opened then UI:notify("Could not open", "The default hub " .. why, "danger") end
-        return
-    end
-    local ok, src = pcall(function() return game:HttpGet(DEFAULT_HUB, true) end)
-    local fn = ok and loadstring(src, "=Yoki")
-    if not fn then return UI:notify("Could not open", "The default hub did not download. Try again.", "danger") end
-    fn()
-end)
+kit.tools(tabTools:addGroup("Tools", true))
 
 tabSettings:addSettingsPreset()
 UI:applyAutoLoad()
