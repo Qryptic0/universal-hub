@@ -62,11 +62,12 @@ local kit = loadstring(download("https://raw.githubusercontent.com/Qryptic0/yoki
 | `kit.walkSpeed(group, { normal, max, default, desc }?)` | Flags `speedOn`, `speed` |
 | `kit.fly(group, { max, default, desc }?)` | Flags `fly`, `flySpeed` |
 | `kit.noclip(group)` | Flag `noclip` |
-| `kit.tools(group)` | Anti-AFK, server hop, rejoin and the Default Hub button. Flags `antiAfk`, `reload` |
+| `kit.tools(group, { afk = "description" }?)` | Anti-AFK, server hop, rejoin and the Default Hub button. Flags `antiAfk`, `reload` |
+| `kit.wiggle()` | Counts as a key press, for games that send you away by themselves |
 | `kit.travel("hop", { sort = "smallest" })`, `kit.travel("rejoin", {})` | The same from your own code |
 | `kit.download(url)` | Downloads a file, or gives the kept copy when GitHub is down |
 
-Every hub that uses the kit gets its newest version, so only add to it: never change what a function takes or returns. Hubs from before the kit have their own copy of this code. Leave those as they are unless you are asked to change them.
+Every hub that uses the kit gets its newest version, so only add to it: never change what a function takes or returns. Some older hubs have their own walk speed, fly and markers. Leave those as they are unless you are asked to change them.
 
 ## Things that went wrong before
 

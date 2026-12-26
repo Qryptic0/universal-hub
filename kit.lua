@@ -293,15 +293,15 @@ return function(UI)
         local went, why = fn()[how](opts)
         if not went then UI:notify("Could not hop", tostring(why), "danger") end
     end
-    -- Anti-AFK, server hop, rejoin and the button for the default hub
-    function kit.tools(group)
-        kit.toggle(group, "Anti-AFK", "Roblox disconnects you after 20 minutes without a key press. This stops that.", "antiAfk", true)
-        UI:track(LocalPlayer.Idled:Connect(function()
-            if not kit.on.antiAfk then return end
-            local vu = game:GetService("VirtualUser")
-            vu:CaptureController()
-            vu:ClickButton2(Vector2.new())
-        end))
+    function kit.wiggle() -- Roblox counts this as a key press
+        local vu = game:GetService("VirtualUser")
+        vu:CaptureController()
+        vu:ClickButton2(Vector2.new())
+    end
+    -- Anti-AFK, server hop, rejoin and the button for the default hub. opts.afk: another description for Anti-AFK
+    function kit.tools(group, opts)
+        kit.toggle(group, "Anti-AFK", opts and opts.afk or "Roblox disconnects you after 20 minutes without a key press. This stops that.", "antiAfk", true)
+        UI:track(LocalPlayer.Idled:Connect(function() if kit.on.antiAfk then kit.wiggle() end end))
         kit.toggle(group, "Start Again After a Hop", "Turn on if this hub is not in your executor's AutoExec folder.", "reload", false)
         group:addButtonRow("Join Another Server", "Quiet has the fewest players.", {
             { text = "Quiet", style = "accent", callback = function() kit.travel("hop", { sort = "smallest" }) end },
